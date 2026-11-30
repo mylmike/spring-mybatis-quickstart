@@ -54,4 +54,16 @@ public class sfaa {
     public String getUpph() { return upph; }
     public void setUpph(String upph) { this.upph = upph; }
 
+    private String pmaal004;    // 客户简称（经 xmda_t.xmda004 关联 pmaal_t，zh_CN）
+    public String getPmaal004() { return pmaal004; }
+    public void setPmaal004(String pmaal004) { this.pmaal004 = pmaal004; }
+
+    private String ooag011;     // 业务员姓名（经 xmda_t.xmda002 关联 ooag_t）
+    public String getOoag011() { return ooag011; }
+    public void setOoag011(String ooag011) { this.ooag011 = ooag011; }
+
+    private String xmdc012;     // 出货日期（经 xmdc_t 按 订单号+订单序号 关联）
+    public String getXmdc012() { return xmdc012; }
+    public void setXmdc012(String xmdc012) { this.xmdc012 = xmdc012; }
+
 }

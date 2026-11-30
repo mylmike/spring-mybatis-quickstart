@@ -16,7 +16,7 @@ public interface SrmDeliveryHeadMapper {
      * 更新送货单头状态为 4（完成收货），并标记更新时间
      */
     @Update("update srm_delivery_head set status = '4', remark = now() " +
-            "where delivery_no = #{deliveryNo} and ent = #{ent} and site = #{site} and status <> '4'")
+            "where delivery_no = #{deliveryNo} and ent = #{ent} and site = #{site} and status != '4'")
     int updateStatusToComplete(@Param("deliveryNo") String deliveryNo,
                                @Param("ent") String ent,
                                @Param("site") String site);

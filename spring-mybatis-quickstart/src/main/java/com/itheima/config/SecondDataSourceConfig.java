@@ -38,6 +38,8 @@ public class SecondDataSourceConfig {
         org.apache.ibatis.session.Configuration configuration =
                 new org.apache.ibatis.session.Configuration();
         configuration.setJdbcTypeForNull(org.apache.ibatis.type.JdbcType.VARCHAR);
+        // 不全局开启下划线转驼峰：second 数据源 mapper 众多，避免影响既有别名映射；
+        // 主计划档显示字段改用「直接以 POJO 属性名作 SQL 别名」的方式处理。
         sessionFactory.setConfiguration(configuration);
         return sessionFactory.getObject();
     }

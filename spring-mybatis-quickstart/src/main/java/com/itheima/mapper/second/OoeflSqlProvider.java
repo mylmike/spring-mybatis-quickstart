@@ -54,6 +54,27 @@ public class OoeflSqlProvider {
     }
 
     /**
+     * 2026-11-27 主计划查询下拉：成本中心/生产部门选项。
+     * 口径（用户 2026-11-27 修正）：编号取 ooeg_t.ooeg001（=ooefl_t.ooefl001），显示值取 ooefl_t.ooefl003（部门名称，zh_CN）。
+     * 不过滤 ooegstus（下级部门多为 N，过滤会漏），只按 ooeg009=据点；ooeg003 有值时按责任中心类型过滤（3=成本中心）。
+     */
+    public String queryPlanDeptOptions(final Map<String, Object> params) {
+        return new SQL() {{
+            SELECT("g.ooeg001 AS deptNo");
+            SELECT("f.ooefl003 AS deptFullName");
+            SELECT("g.ooeg003 AS respType");
+            FROM("ooeg_t g");
+            INNER_JOIN("ooefl_t f ON f.ooeflent = g.ooegent AND f.ooefl001 = g.ooeg001 AND f.ooefl002 = 'zh_CN'");
+            WHERE("g.ooegent = TO_NUMBER(#{ent})");
+            WHERE("g.ooeg009 = #{site}");
+            if (params.get("ooeg003") != null && !String.valueOf(params.get("ooeg003")).trim().isEmpty()) {
+                WHERE("g.ooeg003 = #{ooeg003}");
+            }
+            ORDER_BY("g.ooeg001");
+        }}.toString();
+    }
+
+    /**
      * auth 认证成功后查询用户姓名与所属部门
      * 入参: username(ooag001 登录账号)
      * 返回: ooag011(姓名), ooag003(部门编号), ooefl003(部门名称)

@@ -27,6 +27,11 @@ public class SfahucSqlProvider {
     private static final String SFAA_JOIN = "sfaa_t a ON a.sfaaent = h.sfahucent " +
                                             "AND a.sfaasite = h.sfahucsite " +
                                             "AND a.sfaadocno = h.sfahuc001";
+    /** 2026-11-26 成本中心名称关联：ooefl_t.ooefl001 = sfahuc_t.sfahuc008（成本中心编号），中文语种。
+     *  主查询返回名称 + 排产子表子查询按名称过滤都用它，两边保持同一 JOIN。 */
+    private static final String OOEFL_JOIN = "ooefl_t o ON o.ooeflent = h.sfahucent " +
+                                             "AND o.ooefl001 = h.sfahuc008 " +
+                                             "AND o.ooefl002 = 'zh_CN'";
 
     /**
      * 按条件查询 sfahuc_t 明细（主表，不展开排产子表）
@@ -46,11 +51,40 @@ public class SfahucSqlProvider {
             SELECT("a.sfaa050 AS SFAA050");
             SELECT("a.sfaa049 AS SFAA049");   // 已发料套数（取自 sfaa_t）
             SELECT("NVL(a.sfaa012, 0) - NVL(a.sfaa050, 0) AS YULIANG");
+            // 客户简称(pmaal004) / 业务员(ooag011)：经订单单头档 xmda_t 关联 pmaal_t / ooag_t 取得
+            SELECT("p.pmaal004 AS PMAAL004");
+            SELECT("g.ooag011 AS OOAG011");
+            // 出货日期(xmdc012)：经订单单身档 xmdc_t 关联取得（按 订单号+订单序号）
+            SELECT("x.xmdc012 AS XMDC012");
+            // 2026-11-26 成本中心名称（按 sfahuc008=ooefl001 关联 ooefl_t 中文名）
+            SELECT("o.ooefl003 AS COSTCENTERNAME");
+            // 2026-11-28 左表行背景状态（用户口径）：
+            //   sfahuc024（最后一次自动计算日期）为空 → 'new'（新增/从未计算记录，浅蓝绿色）；
+            //   sfahuc024 < sfahucmoddt（计算后又被修改）→ 'modified'（浅黄色）。
+            // 直接在 SQL 里用 TIMESTAMP(0) 原生比较，避免把日期转成字符串后格式/精度不一致误判；
+            // 两列都是 TIMESTAMP(0)（秒级），比较结果确定。
+            // 另返回 TO_CHAR 到秒的字符串，仅供前端排查/展示，不参与判定。
+            SELECT("CASE WHEN h.sfahuc024 IS NULL THEN 'new' "
+                    + "WHEN h.sfahucmoddt IS NOT NULL AND h.sfahuc024 < h.sfahucmoddt THEN 'modified' "
+                    + "ELSE '' END AS CALCSTATUS");
+            SELECT("TO_CHAR(h.sfahuc024, 'YYYY-MM-DD HH24:MI:SS') AS CALCDATESTR");
+            SELECT("TO_CHAR(h.sfahucmoddt, 'YYYY-MM-DD HH24:MI:SS') AS MODDATESTR");
             // 人数(sfahuc012)、工作时长(sfahuc013)、UPPH(sfahuc014) 均为主表 sfahuc_t 自有列；
             // 日产量(sfahuc015) = 人数 * 工作时长 * UPPH，由 Controller 计算后返回（避免与 h.* 的 sfahuc015 列重名冲突）
             FROM("sfahuc_t h");
             // LEFT JOIN 工单主表 sfaa_t 取工单结案状态（ent=账套、site=据点、sfaadocno=工单号=sfahuc001），无匹配时 sfaastus 为 NULL
             LEFT_OUTER_JOIN(SFAA_JOIN);
+            // 订单单头档 xmda_t（ent=账套、site=据点、xmdadocno=订单号 sfahuc004）
+            LEFT_OUTER_JOIN("xmda_t d ON d.xmdaent = h.sfahucent AND d.xmdasite = h.sfahucsite AND d.xmdadocno = h.sfahuc004");
+            // 客户简称：pmaalent=账套、pmaal001=客户编号(xmda004)
+            // PMAAL_PK=(pmaalent,pmaal001,pmaal002)，第三列是语种；必须限定 'zh_CN'，
+            // 否则同一客户的多语种档会把主表 1 行复制成多行（右表行数/合计全部翻倍）。
+            LEFT_OUTER_JOIN("pmaal_t p ON p.pmaalent = h.sfahucent AND p.pmaal001 = d.xmda004 AND p.pmaal002 = 'zh_CN'");
+            // 业务员：ooagent=账套、ooag001=业务员编号(xmda002)
+            LEFT_OUTER_JOIN("ooag_t g ON g.ooagent = h.sfahucent AND g.ooag001 = d.xmda002");
+            // 出货日期：xmdcent=账套、xmdcsite=据点、xmdcdocno=订单号(sfahuc004)、xmdcseq=订单序号(sfahuc005)
+            LEFT_OUTER_JOIN("xmdc_t x ON x.xmdcent = h.sfahucent AND x.xmdcsite = h.sfahucsite AND x.xmdcdocno = h.sfahuc004 AND x.xmdcseq = h.sfahuc005");
+            LEFT_OUTER_JOIN(OOEFL_JOIN);
             for (String cond : buildConditions(params)) {
                 WHERE(cond);
             }
@@ -79,38 +113,56 @@ public class SfahucSqlProvider {
         if (ccIn != null) {
             conds.add(ccIn);
         }
-        // 工单主表 sfaa_t（LEFT JOIN 的 a 表）的日期/状态过滤
+        // 2026-11-26 右表查询：品号（精确）、成本中心名称（模糊，取自 ooefl_t.ooefl003）
+        if (hasText(params.get("sfahuc002"))) {
+            conds.add("h.sfahuc002 = #{sfahuc002}");
+        }
+        if (hasText(params.get("costCenterName"))) {
+            // 用 LIKE 模糊匹配，值由 Controller 包好 %...%，避免拼接用户输入
+            conds.add("o.ooefl003 LIKE #{costCenterName}");
+        }
+        // 工单主表 sfaa_t（LEFT JOIN 的 a 表）的日期/状态过滤。
+        // 工单号='库存' 是「库存供应」伪工单，sfaa_t 里没有对应主档，LEFT JOIN 后 a.* 全为 NULL，
+        // 若把下面这些 a.* 条件直接 AND 进 WHERE，这类行会被全部过滤掉（右表查不出来）。
+        // 故先收集成一组，最后以「库存行放行 OR 满足全部工单主档条件」整体拼入 WHERE；
+        // 主表自身的条件（账套/据点/单号/订单/成本中心）仍逐条 AND，对库存行照常生效。
+        List<String> sfaaConds = new ArrayList<>();
         if (hasText(params.get("sfaadocdt_start"))) {
-            conds.add("a.sfaadocdt >= TO_DATE(SUBSTR(NULLIF(#{sfaadocdt_start},''),1,10),'YYYY-MM-DD')");
+            sfaaConds.add("a.sfaadocdt >= TO_DATE(SUBSTR(NULLIF(#{sfaadocdt_start},''),1,10),'YYYY-MM-DD')");
         }
         if (hasText(params.get("sfaadocdt_end"))) {
-            conds.add("a.sfaadocdt <= TO_DATE(SUBSTR(NULLIF(#{sfaadocdt_end},''),1,10),'YYYY-MM-DD')");
+            sfaaConds.add("a.sfaadocdt <= TO_DATE(SUBSTR(NULLIF(#{sfaadocdt_end},''),1,10),'YYYY-MM-DD')");
         }
         if (hasText(params.get("sfaa019_start"))) {
-            conds.add("a.sfaa019 >= TO_DATE(SUBSTR(NULLIF(#{sfaa019_start},''),1,10),'YYYY-MM-DD')");
+            sfaaConds.add("a.sfaa019 >= TO_DATE(SUBSTR(NULLIF(#{sfaa019_start},''),1,10),'YYYY-MM-DD')");
         }
         if (hasText(params.get("sfaa019_end"))) {
-            conds.add("a.sfaa019 <= TO_DATE(SUBSTR(NULLIF(#{sfaa019_end},''),1,10),'YYYY-MM-DD')");
+            sfaaConds.add("a.sfaa019 <= TO_DATE(SUBSTR(NULLIF(#{sfaa019_end},''),1,10),'YYYY-MM-DD')");
         }
         if (hasText(params.get("sfaa020_start"))) {
-            conds.add("a.sfaa020 >= TO_DATE(SUBSTR(NULLIF(#{sfaa020_start},''),1,10),'YYYY-MM-DD')");
+            sfaaConds.add("a.sfaa020 >= TO_DATE(SUBSTR(NULLIF(#{sfaa020_start},''),1,10),'YYYY-MM-DD')");
         }
         if (hasText(params.get("sfaa020_end"))) {
-            conds.add("a.sfaa020 <= TO_DATE(SUBSTR(NULLIF(#{sfaa020_end},''),1,10),'YYYY-MM-DD')");
+            sfaaConds.add("a.sfaa020 <= TO_DATE(SUBSTR(NULLIF(#{sfaa020_end},''),1,10),'YYYY-MM-DD')");
         }
         // 生产日期范围（prod_start=最小值, prod_end=最大值）：「区间重叠」语义
         //   工单生产期 [sfaa019, sfaa020] 与筛选期 [prod_start, prod_end] 有交集即返回：
         //   sfaa019 <= prod_end 且 sfaa020 >= prod_start
         if (hasText(params.get("prod_start"))) {
-            conds.add("a.sfaa020 >= TO_DATE(SUBSTR(NULLIF(#{prod_start},''),1,10),'YYYY-MM-DD')");
+            sfaaConds.add("a.sfaa020 >= TO_DATE(SUBSTR(NULLIF(#{prod_start},''),1,10),'YYYY-MM-DD')");
         }
         if (hasText(params.get("prod_end"))) {
-            conds.add("a.sfaa019 <= TO_DATE(SUBSTR(NULLIF(#{prod_end},''),1,10),'YYYY-MM-DD')");
+            sfaaConds.add("a.sfaa019 <= TO_DATE(SUBSTR(NULLIF(#{prod_end},''),1,10),'YYYY-MM-DD')");
         }
         // 状态码过滤：支持逗号分隔多状态，如 'F,N,M' -> a.sfaastus IN ('F','N','M')
         String statusIn = buildInList(params.get("sfaastus"), "a.sfaastus");
         if (statusIn != null) {
-            conds.add(statusIn);
+            sfaaConds.add(statusIn);
+        }
+        if (!sfaaConds.isEmpty()) {
+            // TRIM 是因 ERP 单据列多为 CHAR，存值可能带尾空格；该分支仅对库存伪工单放行，
+            // 固定条件 h.sfahucent / h.sfahucsite 仍可走 sfahuc_t 主键索引前缀
+            conds.add("(TRIM(h.sfahuc001) = '库存' OR (" + String.join(" AND ", sfaaConds) + "))");
         }
         return conds;
     }
@@ -157,7 +209,7 @@ public class SfahucSqlProvider {
             // 用 IN 子查询而不是 JOIN sfahuc_t：同一工单在 sfahuc_t 中可能有多行（多品号），
             // 直接 JOIN 会把 sfajuc_t 的行复制多份，导致 SUM(排产数量) 重复累加。
             StringBuilder inSub = new StringBuilder("j.sfajuc001 IN (SELECT h.sfahuc001 FROM sfahuc_t h LEFT OUTER JOIN ")
-                    .append(SFAA_JOIN).append(" WHERE ");
+                    .append(SFAA_JOIN).append(" LEFT OUTER JOIN ").append(OOEFL_JOIN).append(" WHERE ");
             boolean first = true;
             for (String cond : buildConditions(params)) {
                 if (!first) {
@@ -233,6 +285,23 @@ public class SfahucSqlProvider {
             if (hasVal(h.getSfahuc016())) {
                 SET("sfahuc016=TO_NUMBER(NULLIF(#{sfahuc016,jdbcType=VARCHAR},''))");
             }
+            // 需求日期：仅本次请求有值才更新（留空=不改动原值）
+            if (hasVal(h.getSfahuc022())) {
+                SET("sfahuc022=TO_DATE(SUBSTR(NULLIF(#{sfahuc022},''),1,10),'YYYY-MM-DD')");
+            }
+            // 是否计划排程自动匹配（Y/N）：仅本次请求有值才更新（留空=不改动原值）
+            if (hasVal(h.getSfahuc023())) {
+                SET("sfahuc023=#{sfahuc023}");
+            }
+            // 2026-11-26 上级工单号：BOM 展开后直接上阶工单号，与需求日期(sfahuc022)同源一并写入；
+            // 仅本次请求有值才更新（留空=不改动原值）。
+            if (hasVal(h.getSfahuc025())) {
+                SET("sfahuc025=#{sfahuc025}");
+            }
+            // 2026-11-26 BOM层级：加入右表时从左侧 BOM 树的 level 带入；仅有值才更新（NUMBER 列）
+            if (hasVal(h.getSfahuc026())) {
+                SET("sfahuc026=TO_NUMBER(NULLIF(#{sfahuc026},''))");
+            }
             // 状态码：仅前端传入非空才更新，未传则保持原行不变
             if (h.getSfahucstus() != null) {
                 SET("sfahucstus=#{sfahucstus}");
@@ -249,6 +318,125 @@ public class SfahucSqlProvider {
     /** 判断参数是否为有效非空文本（null / 空串 / 纯空白 均返回 false） */
     private boolean hasText(Object val) {
         return val != null && !String.valueOf(val).trim().isEmpty();
+    }
+
+    /**
+     * 批量版 listByDocno：按多个订单号 IN 查询 sfahuc_t 排程明细。
+     * JOIN 结构与 listByDocno 完全一致，只是把 sfahuc004/sfahuc005 换成 IN 条件。
+     * 参数（Map）：sfahucent / sfahucsite + orderNos(订单号 List) + orderSeqs(订单序号 List, 可选)
+     */
+    public String listByDocnoBatch(final Map<String, Object> params) {
+        Object rawNos = params.get("orderNos");
+        java.util.List<?> orderNos = (rawNos instanceof java.util.List) ? (java.util.List<?>) rawNos : java.util.Collections.emptyList();
+        Object rawPairs = params.get("pairs");
+        java.util.List<?> pairs = (rawPairs instanceof java.util.List) ? (java.util.List<?>) rawPairs : java.util.Collections.emptyList();
+        if (pairs.isEmpty() && orderNos.isEmpty()) {
+            return "SELECT NULL AS sfahucent FROM dual WHERE 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT h.*, a.sfaastus AS SFAASTUS, a.sfaa050 AS SFAA050, a.sfaa049 AS SFAA049, ");
+        sb.append("NVL(a.sfaa012, 0) - NVL(a.sfaa050, 0) AS YULIANG, ");
+        sb.append("p.pmaal004 AS PMAAL004, g.ooag011 AS OOAG011, x.xmdc012 AS XMDC012, o.ooefl003 AS COSTCENTERNAME ");
+        sb.append("FROM sfahuc_t h ");
+        sb.append("LEFT OUTER JOIN ").append(SFAA_JOIN).append(" ");
+        sb.append("LEFT OUTER JOIN xmda_t d ON d.xmdaent = h.sfahucent AND d.xmdasite = h.sfahucsite AND d.xmdadocno = h.sfahuc004 ");
+        sb.append("LEFT OUTER JOIN pmaal_t p ON p.pmaalent = h.sfahucent AND p.pmaal001 = d.xmda004 AND p.pmaal002 = 'zh_CN' ");
+        sb.append("LEFT OUTER JOIN ooag_t g ON g.ooagent = h.sfahucent AND g.ooag001 = d.xmda002 ");
+        sb.append("LEFT OUTER JOIN xmdc_t x ON x.xmdcent = h.sfahucent AND x.xmdcsite = h.sfahucsite AND x.xmdcdocno = h.sfahuc004 AND x.xmdcseq = h.sfahuc005 ");
+        sb.append("LEFT OUTER JOIN ").append(OOEFL_JOIN).append(" ");
+        sb.append("WHERE h.sfahucent = TO_NUMBER(#{sfahucent}) AND h.sfahucsite = #{sfahucsite} ");
+        if (!pairs.isEmpty()) {
+            // 精确 (订单号, 订单序号) 组合，避免 orderNos × orderSeqs 的笛卡尔积带出范围外的行
+            appendPairConditions(sb, "h", pairs);
+        } else {
+            // 订单号 IN
+            sb.append("AND h.sfahuc004 IN (");
+            for (int i = 0; i < orderNos.size(); i++) {
+                if (i > 0) sb.append(",");
+                sb.append("#{orderNos[").append(i).append("]}");
+            }
+            sb.append(") ");
+            // 订单序号 IN（可选）
+            Object rawSeqs = params.get("orderSeqs");
+            java.util.List<?> orderSeqs = (rawSeqs instanceof java.util.List) ? (java.util.List<?>) rawSeqs : null;
+            if (orderSeqs != null && !orderSeqs.isEmpty()) {
+                sb.append("AND h.sfahuc005 IN (");
+                for (int i = 0; i < orderSeqs.size(); i++) {
+                    if (i > 0) sb.append(",");
+                    sb.append("TO_NUMBER(#{orderSeqs[").append(i).append("]})");
+                }
+                sb.append(") ");
+            }
+        }
+        sb.append("ORDER BY h.sfahucseq");
+        return sb.toString();
+    }
+
+    /**
+     * 拼「精确 (订单号, 订单序号) 组合」条件：((no1 AND seq1) OR (no2 AND seq2) ...)。
+     * pairs 元素支持两种形态：Map{no,seq} 或 List[no,seq]；seq 为空时按 IS NULL 匹配。
+     */
+    private void appendPairConditions(StringBuilder sb, String alias, java.util.List<?> pairs) {
+        sb.append("AND (");
+        for (int i = 0; i < pairs.size(); i++) {
+            if (i > 0) sb.append(" OR ");
+            Object po = pairs.get(i);
+            String pno = "";
+            String pseq = "";
+            if (po instanceof Map) {
+                Object v1 = ((Map<?, ?>) po).get("no");
+                Object v2 = ((Map<?, ?>) po).get("seq");
+                pno = v1 == null ? "" : String.valueOf(v1);
+                pseq = v2 == null ? "" : String.valueOf(v2);
+            } else if (po instanceof java.util.List && !((java.util.List<?>) po).isEmpty()) {
+                java.util.List<?> pl = (java.util.List<?>) po;
+                pno = pl.get(0) == null ? "" : String.valueOf(pl.get(0));
+                pseq = (pl.size() > 1 && pl.get(1) != null) ? String.valueOf(pl.get(1)) : "";
+            }
+            sb.append("(").append(alias).append(".sfahuc004 = #{pairs[").append(i).append("].no} AND ");
+            if (pseq.trim().isEmpty()) {
+                sb.append(alias).append(".sfahuc005 IS NULL)");
+            } else {
+                sb.append(alias).append(".sfahuc005 = TO_NUMBER(NULLIF(#{pairs[").append(i).append("].seq},'')))");
+            }
+        }
+        sb.append(") ");
+    }
+
+    /**
+     * 批量版 listSfajucPlan：按多个订单号 IN 查 sfajuc_t 排产子表。
+     * 用 IN 子查询 sfahuc_t 过滤，避免 JOIN 导致重复。
+     */
+    public String listSfajucPlanBatch(final Map<String, Object> params) {
+        Object rawNos = params.get("orderNos");
+        java.util.List<?> orderNos = (rawNos instanceof java.util.List) ? (java.util.List<?>) rawNos : java.util.Collections.emptyList();
+        Object rawPairs = params.get("pairs");
+        java.util.List<?> pairs = (rawPairs instanceof java.util.List) ? (java.util.List<?>) rawPairs : java.util.Collections.emptyList();
+        if (pairs.isEmpty() && orderNos.isEmpty()) {
+            return "SELECT NULL AS sfajuc001 FROM dual WHERE 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT j.sfajuc001, j.sfajuc004, ");
+        sb.append("TO_CHAR(TRUNC(j.sfajuc007),'YYYY-MM-DD') AS PAICHANDATE, ");
+        sb.append("SUM(j.sfajuc003) AS PAICHANQTY ");
+        sb.append("FROM sfajuc_t j ");
+        sb.append("WHERE j.sfajucent = TO_NUMBER(#{sfahucent}) AND j.sfajucsite = #{sfahucsite} ");
+        sb.append("AND j.sfajuc001 IN (SELECT h.sfahuc001 FROM sfahuc_t h ");
+        sb.append("WHERE h.sfahucent = TO_NUMBER(#{sfahucent}) AND h.sfahucsite = #{sfahucsite} ");
+        if (!pairs.isEmpty()) {
+            appendPairConditions(sb, "h", pairs);
+        } else {
+            sb.append("AND h.sfahuc004 IN (");
+            for (int i = 0; i < orderNos.size(); i++) {
+                if (i > 0) sb.append(",");
+                sb.append("#{orderNos[").append(i).append("]}");
+            }
+            sb.append(") ");
+        }
+        sb.append(") ");
+        sb.append("GROUP BY j.sfajuc001, j.sfajuc004, TRUNC(j.sfajuc007) ");
+        sb.append("ORDER BY j.sfajuc001, j.sfajuc004, TRUNC(j.sfajuc007)");
+        return sb.toString();
     }
 
     /**

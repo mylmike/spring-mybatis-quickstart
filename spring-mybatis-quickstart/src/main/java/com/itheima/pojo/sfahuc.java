@@ -26,12 +26,29 @@ public class sfahuc {
     private String sfahuc014;   // UPPH值
     private String sfahuc015;   // 日产量 = sfahuc012 * sfahuc013 * sfahuc014
     private String sfahuc016;   // 排程数量（前端传入）
+    private String sfahuc017;   // 齐套数（自动计算物料齐套性回写）
+    private String sfahuc019;   // 是否齐套（自动计算物料齐套性回写 Y/N）
+    private String sfahuc020;   // 采购件齐套数（该工单所有采购件 imaf013='1' 的最小成套数 sfakuc018）
+    private String sfahuc021;   // 采购件是否齐套（该工单所有采购件 sfakuc019 均为 Y 则 Y，否则 N）
+    private String sfahuc022;   // 需求日期（直接上阶工单的开工日期；上阶无开工日期则逐级向上追溯，最终兜底出货日期）
+    private String sfahuc023;   // 是否计划排程自动匹配（Y/N）：命中库存/自由工单自动适配的行写 Y（用户 2026-11-20 口径）
+    private String sfahuc025;   // 上级工单号：BOM 展开后直接上阶（实际提供需求日期的祖先）工单号，2026-11-26 新增
+    private String sfahuc026;   // BOM层级：加入右表时从左侧 BOM 树的 level 带入，2026-11-26 新增（NUMBER(22)）
+    private String costCenterName; // 成本中心名称（ooefl_t.ooefl003，查询时关联返回，不落库）
+    // 2026-11-28 仅查询返回、不落库：左表行背景色状态（'new'=sfahuc024 空 / 'modified'=sfahuc024<sfahucmoddt / ''）
+    private String calcStatus;
+    private String calcDateStr;    // sfahuc024 格式化字符串（YYYY-MM-DD HH24:MI:SS，仅排查用）
+    private String modDateStr;     // sfahucmoddt 格式化字符串（同上）
 
     private String sfahucstus;  // 状态码
     private String sfahuccrtdt; // 创建日期时间
     private String sfahuccrtid; // 创建人（userid）
     private String sfahucmoddt; // 修改日期时间
     private String sfahucmodid; // 修改人（userid）
+
+    private String xmdc012;     // 出货日期（取自订单单身档 xmdc_t，LEFT JOIN 取得）
+    private String pmaal004;    // 客户简称（取自客户基本档 pmaal_t，经 xmda_t 关联取得）
+    private String ooag011;     // 业务员（取自作业人员档 ooag_t，经 xmda_t 关联取得）
 
     public String getSfahucent() { return sfahucent; }
     public void setSfahucent(String sfahucent) { this.sfahucent = sfahucent; }
@@ -96,6 +113,41 @@ public class sfahuc {
     public String getSfahuc016() { return sfahuc016; }
     public void setSfahuc016(String sfahuc016) { this.sfahuc016 = sfahuc016; }
 
+    public String getSfahuc017() { return sfahuc017; }
+    public void setSfahuc017(String sfahuc017) { this.sfahuc017 = sfahuc017; }
+
+    public String getSfahuc019() { return sfahuc019; }
+    public void setSfahuc019(String sfahuc019) { this.sfahuc019 = sfahuc019; }
+
+    public String getSfahuc020() { return sfahuc020; }
+    public void setSfahuc020(String sfahuc020) { this.sfahuc020 = sfahuc020; }
+
+    public String getSfahuc021() { return sfahuc021; }
+    public void setSfahuc021(String sfahuc021) { this.sfahuc021 = sfahuc021; }
+
+    public String getSfahuc022() { return sfahuc022; }
+    public void setSfahuc022(String sfahuc022) { this.sfahuc022 = sfahuc022; }
+
+    public String getSfahuc023() { return sfahuc023; }
+    public void setSfahuc023(String sfahuc023) { this.sfahuc023 = sfahuc023; }
+
+    public String getSfahuc025() { return sfahuc025; }
+    public void setSfahuc025(String sfahuc025) { this.sfahuc025 = sfahuc025; }
+
+    public String getSfahuc026() { return sfahuc026; }
+    public void setSfahuc026(String sfahuc026) { this.sfahuc026 = sfahuc026; }
+
+    public String getCostCenterName() { return costCenterName; }
+    public void setCostCenterName(String costCenterName) { this.costCenterName = costCenterName; }
+
+    // 2026-11-28 查询返回的计算状态（不落库，SQL 别名 CALCSTATUS / CALCDATESTR / MODDATESTR）
+    public String getCalcStatus() { return calcStatus; }
+    public void setCalcStatus(String calcStatus) { this.calcStatus = calcStatus; }
+    public String getCalcDateStr() { return calcDateStr; }
+    public void setCalcDateStr(String calcDateStr) { this.calcDateStr = calcDateStr; }
+    public String getModDateStr() { return modDateStr; }
+    public void setModDateStr(String modDateStr) { this.modDateStr = modDateStr; }
+
     public String getSfahucstus() { return sfahucstus; }
     public void setSfahucstus(String sfahucstus) { this.sfahucstus = sfahucstus; }
     public String getSfahuccrtdt() { return sfahuccrtdt; }
@@ -106,6 +158,15 @@ public class sfahuc {
     public void setSfahucmoddt(String sfahucmoddt) { this.sfahucmoddt = sfahucmoddt; }
     public String getSfahucmodid() { return sfahucmodid; }
     public void setSfahucmodid(String sfahucmodid) { this.sfahucmodid = sfahucmodid; }
+
+    public String getXmdc012() { return xmdc012; }
+    public void setXmdc012(String xmdc012) { this.xmdc012 = xmdc012; }
+
+    public String getPmaal004() { return pmaal004; }
+    public void setPmaal004(String pmaal004) { this.pmaal004 = pmaal004; }
+
+    public String getOoag011() { return ooag011; }
+    public void setOoag011(String ooag011) { this.ooag011 = ooag011; }
 
     public String getSfaa050() { return sfaa050; }
     public void setSfaa050(String sfaa050) { this.sfaa050 = sfaa050; }

@@ -22,4 +22,25 @@ public class ItemImSqlProvider {
             WHERE("imaf001 = #{item}");
         }}.toString();
     }
+
+    /**
+     * 按品号列表批量查询补货策略（自动计算补齐联动列用）。
+     * 参数：ent、site、items（品号列表，单批 <= 500，避免绑定变量过多）
+     */
+    public String queryByItems(final Map<String, Object> params) {
+        Object raw = params.get("items");
+        java.util.List<?> items = (raw instanceof java.util.List) ? (java.util.List<?>) raw : java.util.Collections.emptyList();
+        if (items.isEmpty()) {
+            return "SELECT NULL AS imaf001, NULL AS imaf013 FROM dual WHERE 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT imaf001, imaf013 FROM imaf_t ");
+        sb.append("WHERE imafent = #{ent} AND imafsite = #{site} AND imaf001 IN (");
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append("#{items[").append(i).append("]}");
+        }
+        sb.append(")");
+        return sb.toString();
+    }
 }

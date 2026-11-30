@@ -4,7 +4,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import Login from './components/Login.vue'
 import MainLayout from './components/MainLayout.vue'
 import { fetchUserPermission } from './permission.js'
@@ -13,7 +13,7 @@ import { fetchMenuTree } from './api/pendingOrders.js'
 const LOGIN_KEY = 'loginTime'
 const DEPT_KEY = 'deptInfo'
 const USER_KEY = 'userAccount'
-const EXPIRE_MS = 2 * 60 * 60 * 1000 // 2 小时
+const EXPIRE_MS = 8 * 60 * 60 * 1000 // 8 小时
 
 const loggedIn = ref(false)
 const deptInfo = ref(null)
@@ -41,6 +41,7 @@ const handleLoginSuccess = async (info) => {
   localStorage.setItem(LOGIN_KEY, String(Date.now()))
   localStorage.setItem(DEPT_KEY, JSON.stringify(info || {}))
   localStorage.setItem(USER_KEY, info?.username || '')
+  localStorage.setItem('USER_NAME', info?.userName || '')  // 中文姓名，用于采购回复备注权限判断
   deptInfo.value = info || {}
   loggedIn.value = true
 }
@@ -55,6 +56,8 @@ const handleLogout = () => {
 }
 
 onMounted(async () => {
+  // 菜单维护页保存/删除后发此事件，立即重拉 gzweuc_t 菜单树，无需刷新浏览器
+  window.addEventListener('app-reload-menu', loadMenuTree)
   const stored = localStorage.getItem(LOGIN_KEY)
   if (stored) {
     const elapsed = Date.now() - Number(stored)
@@ -76,4 +79,6 @@ onMounted(async () => {
     }
   }
 })
+// 组件卸载时移除监听，避免重复注册导致内存泄漏
+onUnmounted(() => window.removeEventListener('app-reload-menu', loadMenuTree))
 </script>

@@ -48,6 +48,27 @@ public class ItemDescSqlProvider {
         }}.toString();
     }
 
+    /**
+     * 按品号列表批量查询品名/规格（自动计算补齐联动列用）。
+     * 参数：ent、lang、items（品号列表，单批 <= 500，避免绑定变量过多）
+     */
+    public String queryByItems(final Map<String, Object> params) {
+        Object raw = params.get("items");
+        java.util.List<?> items = (raw instanceof java.util.List) ? (java.util.List<?>) raw : java.util.Collections.emptyList();
+        if (items.isEmpty()) {
+            return "SELECT NULL AS imaal001, NULL AS imaal003, NULL AS imaal004 FROM dual WHERE 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT imaal001, imaal003, imaal004 FROM imaal_t ");
+        sb.append("WHERE imaalent = #{ent} AND imaal002 = #{lang} AND imaal001 IN (");
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append("#{items[").append(i).append("]}");
+        }
+        sb.append(")");
+        return sb.toString();
+    }
+
     /** 判断参数是否为有效非空文本（null / 空串 / 纯空白 均返回 false） */
     private boolean hasText(Object val) {
         return val != null && !String.valueOf(val).trim().isEmpty();

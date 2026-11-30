@@ -11,8 +11,8 @@ import java.util.Map;
  */
 public class SfaaSqlProvider {
 
-    /** 返回行数硬上限：最多 1000 条 */
-    private static final int MAX_ROWS = 1000;
+    /** 返回行数硬上限：最多 2000 条 */
+    private static final int MAX_ROWS = 2000;
 
     /**
      * 按可选条件查询工单
@@ -29,10 +29,10 @@ public class SfaaSqlProvider {
      *      sfaasite 营运据点，默认 NBYL
      *      sfaastus 工单状态：未传/空串 -> 'F'；传入 'C,F,M' -> 按逗号拆解 IN(...)
      *   1. 其余条件为 null / 空串 / 纯空白 时，视为不设置该条件，不拼接 where
-     *   2. 始终限制返回行数，最多 MAX_ROWS(1000) 条：
-     *      - 未传 rowMax 或 rowMax <= 0  →  取 1000
-     *      - rowMax > 1000               →  截断为 1000
-     *      - 0 < rowMax <= 1000          →  取 rowMax
+     *   2. 始终限制返回行数，最多 MAX_ROWS(2000) 条：
+     *      - 未传 rowMax 或 rowMax <= 0  →  取 2000
+     *      - rowMax > 2000               →  截断为 2000
+     *      - 0 < rowMax <= 2000          →  取 rowMax
      *   3. 排序：按预计完工日期 sfaa020 降序（NULL 排最后），同日期再按 sfaadocno 降序
      *      内层先排好序，外层再截 rownum，保证截断结果确定（取完工日期最新的一批），
      *      而非 Oracle 任意扫描到的行
@@ -44,10 +44,26 @@ public class SfaaSqlProvider {
             SELECT("a.*, b.ooefl003");
             // UPPH = 3600 / 标准工时(imae051)；imae051 为 0 或 NULL 时 UPPH = 0
             SELECT("CASE WHEN i.imae051 IS NULL OR i.imae051 = 0 THEN 0 ELSE ROUND(3600 / i.imae051) END AS UPPH");
+            // 客户简称(pmaal004) / 业务员(ooag011)：经订单单头档 xmda_t 关联 pmaal_t / ooag_t 取得
+            // 出货日期(xmdc012)：经订单单身档 xmdc_t 关联取得（按 订单号 sfaa022 + 订单序号 sfaa023）
+            // 与 SfahucSqlProvider.listByDocno 的关联口径一致，供前端「左表 > 带到右表」使用
+            SELECT("p.pmaal004 AS PMAAL004");
+            SELECT("g.ooag011 AS OOAG011");
+            SELECT("x.xmdc012 AS XMDC012");
             FROM("SFAA_T a");
             LEFT_OUTER_JOIN("ooefl_t b on b.ooeflent = a.sfaaent and b.ooefl001 = a.sfaa068 and b.ooefl002 = 'zh_CN'");
             // LEFT JOIN 品号基础信息 imae_t（ent=账套、site=据点、imae001=生产料号=sfaa010），无匹配时 UPPH 记 0
             LEFT_OUTER_JOIN("imae_t i on i.imaeent = a.sfaaent and i.imaesite = a.sfaasite and i.imae001 = a.sfaa010");
+            // 订单单头档 xmda_t（ent=账套、site=据点、xmdadocno=订单号 sfaa022）
+            LEFT_OUTER_JOIN("xmda_t d ON d.xmdaent = a.sfaaent AND d.xmdasite = a.sfaasite AND d.xmdadocno = a.sfaa022");
+            // 客户简称：pmaalent=账套、pmaal001=客户编号(xmda004)
+            // PMAAL_PK=(pmaalent,pmaal001,pmaal002)，第三列是语种；必须限定 'zh_CN'，
+            // 否则同一客户的多语种档会把主表 1 行复制成多行（左表行数翻倍）
+            LEFT_OUTER_JOIN("pmaal_t p ON p.pmaalent = a.sfaaent AND p.pmaal001 = d.xmda004 AND p.pmaal002 = 'zh_CN'");
+            // 业务员：ooagent=账套、ooag001=业务员编号(xmda002)
+            LEFT_OUTER_JOIN("ooag_t g ON g.ooagent = a.sfaaent AND g.ooag001 = d.xmda002");
+            // 出货日期：xmdcent=账套、xmdcsite=据点、xmdcdocno=订单号(sfaa022)、xmdcseq=订单序号(sfaa023)
+            LEFT_OUTER_JOIN("xmdc_t x ON x.xmdcent = a.sfaaent AND x.xmdcsite = a.sfaasite AND x.xmdcdocno = a.sfaa022 AND x.xmdcseq = a.sfaa023");
             // 固定条件：账套（数值型）、营运据点
             WHERE("a.sfaaent = TO_NUMBER(#{sfaaent})");
             WHERE("a.sfaasite = #{sfaasite}");
@@ -171,10 +187,11 @@ public class SfaaSqlProvider {
      * 查询「可排产」工单：
      *   - 去掉已排完（可排数量 = 0）的工单
      *   - 已排但未排完的工单，返回剩余可排数量 kpsl
-     *   - 从未排过的工单，kpsl = 生产数量（sfaa012）
+     *   - 从未排过的工单，kpsl = 生产数量 - 已入库数量（sfaa012 - sfaa050），即扣除已完工入库（用户 2026-11-20 口径）
      * 关联 sfahuc_t 汇总每个工单已排/已分配数量，计算可排数量：
      *   可排数量 = sfahuc003(已排数量) - sum(sfahuc011)(已分配订单需求)
-     *            < 0 时取 0；未排过时该工单不在 sfahuc_t 汇总结果中，LEFT JOIN 后为 NULL，用 NVL 取 sfaa012
+     *            < 0 时取 0；未排过时该工单不在 sfahuc_t 汇总结果中，LEFT JOIN 后为 NULL，
+     *            用 NVL 回退到 sfaa012 - sfaa050（扣除已完工入库后的剩余，NULL 按 0 处理）
      * 过滤条件：账套(sfaaent)/据点(sfaasite) 固定；生产品号(sfaa010) 必填；工单状态(sfaastus) 可选（逗号分隔 IN）；
      *          来源单号(sfaa022)/来源序号(sfaa023)/工单号(sfaadocno) 可选精确匹配；空则不拼接；
      *          工单开立日期(sfaadocdt) 限制最近一年内（无日期的工单不限制）
@@ -186,7 +203,8 @@ public class SfaaSqlProvider {
         sb.append("select x.* ");
         sb.append("from ( ");
         sb.append("  select a.sfaadocno, a.sfaa010, a.sfaa012, a.sfaa022, a.sfaa023, ");
-        sb.append("         NVL(M.kpsl, a.sfaa012) kpsl, ");
+        // 从未排过的工单（M.kpsl 为 NULL）：可排数量 = 生产数量 - 已入库数量（扣已完工入库），NULL 按 0 处理
+        sb.append("         NVL(M.kpsl, NVL(a.sfaa012,0) - NVL(a.sfaa050,0)) kpsl, ");
         sb.append("         a.sfaa050, a.sfaa019, a.sfaa020, a.sfaa068, a.sfaastus, ");
         // NVL 保证 xmdd005 非 null：无匹配订单行时返回 0，避免该字段因 null 在序列化时被丢弃
         sb.append("         NVL(d.xmdd005, 0) xmdd005 ");
@@ -252,8 +270,8 @@ public class SfaaSqlProvider {
         //     若要连「有来源单号但查不到对应订单」的悬挂引用也返回，可改为 (a.sfaa012 - NVL(d.xmdd005,0)) <> 0
         sb.append("    and (a.sfaa012 - NVL(d.xmdd005,0)) <> 0 ");
 
-        // 去掉已排完（可排数量 = 0）的工单
-        sb.append("    and NVL(M.kpsl, a.sfaa012) > 0 ");
+        // 去掉已排完（可排数量 = 0）的工单：未排过的按 sfaa012 - sfaa050 判定（扣已完工入库，口径与 kpsl 一致）
+        sb.append("    and NVL(M.kpsl, NVL(a.sfaa012,0) - NVL(a.sfaa050,0)) > 0 ");
         sb.append("  order by a.sfaadocno ");
         sb.append(") x ");
 
@@ -277,7 +295,8 @@ public class SfaaSqlProvider {
         sb.append("select x.* ");
         sb.append("from ( ");
         sb.append("  select a.sfaadocno, a.sfaa010, a.sfaa012, a.sfaa022, a.sfaa023, ");
-        sb.append("         NVL(M.kpsl, a.sfaa012) kpsl, ");
+        // 从未排过的工单（M.kpsl 为 NULL）：可排数量 = 生产数量 - 已入库数量（扣已完工入库），口径与下拉框接口一致
+        sb.append("         NVL(M.kpsl, NVL(a.sfaa012,0) - NVL(a.sfaa050,0)) kpsl, ");
         sb.append("         a.sfaa050, a.sfaa019, a.sfaa020, a.sfaa068, a.sfaastus ");
         sb.append("  from sfaa_t a ");
         sb.append("  left join ( ");
@@ -328,6 +347,93 @@ public class SfaaSqlProvider {
     }
 
     /**
+     * 批量关联 sfaa_t 工单信息（2026-11-25「从订单获取」按钮）：
+     * 按 来源单号(sfaa022)+来源序号(sfaa023)+品号(sfaa010) 精确匹配，每组一行：
+     *   docNos   = 多张工单号空格分隔（LISTAGG）
+     *   startDate= MIN(sfaa019 预计开工日)，endDate = MAX(sfaa020 预计完工日)
+     *   supplyQty= SUM(NVL(sfaa012,0)) 工单生产数量合计
+     * 参数：ent/site/keyCount/k0doc,k0seq,k0item...（每批 ≤200 键，Java 绑定避免注入/隐式转换）
+     * 注意：sfaa010 是品号不是数量；用户口述「sfaa010 合计数量」按 sfaa012 生产数量实现。
+     * 2026-11-27：主计划 UPPH 不再从这里按 imae051 计算，改由 queryEcbaUpphByItems 按 ecba_t.ecbaua050 统一带出。
+     */
+    public String aggWorkOrderBySourceItems(final Map<String, Object> params) {
+        int n = 0;
+        Object cnt = params.get("keyCount");
+        if (cnt instanceof Number) n = ((Number) cnt).intValue();
+        else if (cnt != null) { try { n = Integer.parseInt(String.valueOf(cnt).trim()); } catch (Exception e) { n = 0; } }
+        if (n <= 0) return "SELECT NULL AS docno, NULL AS seq, NULL AS item, '' AS docnos, NULL AS startdate, NULL AS enddate, 0 AS supplyqty FROM dual WHERE 1=0";
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (i > 0) in.append(",");
+            in.append("(#{k").append(i).append("doc},TO_NUMBER(NULLIF(#{k").append(i).append("seq},'')),#{k").append(i).append("item})");
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT sfaa022 AS docno, sfaa023 AS seq, sfaa010 AS item, ");
+        sb.append("LISTAGG(sfaadocno, ' ') WITHIN GROUP (ORDER BY sfaadocno) AS docnos, ");
+        sb.append("MIN(sfaa019) AS startdate, MAX(sfaa020) AS enddate, ");
+        sb.append("SUM(NVL(sfaa012,0)) AS supplyqty, ");
+        // 2026-11-26 工单成本中心 sfaa068（主计划「成本中心编号」默认值）：多张工单取 MAX 非空值
+        sb.append("MAX(TRIM(sfaa068)) AS costcenter ");
+        sb.append("FROM sfaa_t WHERE sfaaent = TO_NUMBER(#{ent}) AND sfaasite = #{site} ");
+        sb.append("AND sfaa022 IS NOT NULL AND (sfaa022, sfaa023, sfaa010) IN (").append(in).append(") ");
+        sb.append("GROUP BY sfaa022, sfaa023, sfaa010");
+        return sb.toString();
+    }
+
+    /**
+     * 2026-11-27 主计划「从订单获取 / Excel 导入」批量带出 UPPH：
+     * 标准工时来源改为工艺表 ecba_t.ecbaua050，条件 ecba001=品号、ecba002='01'(固定工艺编号)，
+     * 按 账套+据点 过滤；同品号多行用 MAX 去重，避免主计划行被放大。
+     * UPPH = ROUND(3600 / ecbaua050, 2)：保留 2 位小数四舍五入；标准工时 NULL/0 时为 0。
+     * 参数复用 linkWorkOrdersForPlan 的 ent/site/keyCount/k{i}item（每批 ≤200）。
+     */
+    public String queryEcbaUpphByItems(final Map<String, Object> params) {
+        int n = 0;
+        Object cnt = params.get("keyCount");
+        if (cnt instanceof Number) n = ((Number) cnt).intValue();
+        else if (cnt != null) { try { n = Integer.parseInt(String.valueOf(cnt).trim()); } catch (Exception e) { n = 0; } }
+        if (n <= 0) return "SELECT NULL AS item, 0 AS upph FROM dual WHERE 1=0";
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (i > 0) in.append(",");
+            in.append("#{k").append(i).append("item}");
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT ecba001 AS item, ");
+        sb.append("CASE WHEN MAX(ecbaua050) IS NULL OR MAX(ecbaua050) = 0 THEN 0 ELSE ROUND(3600 / MAX(ecbaua050), 2) END AS upph ");
+        sb.append("FROM ecba_t ");
+        sb.append("WHERE ecbaent = TO_NUMBER(#{ent}) AND ecbasite = #{site} AND ecba002 = '01' ");
+        sb.append("AND ecba001 IN (").append(in).append(") ");
+        sb.append("GROUP BY ecba001");
+        return sb.toString();
+    }
+
+    /**
+     * 批量查订单交期 xmdd_t.xmdd011（2026-11-26，Excel 导入后自动补 sfaguc011）。
+     * 按 订单号+序号 取 MAX(xmdd011)；序号用 TRIM(TO_CHAR(...)) 兼容 NUMBER/CHAR，
+     * 订单号用 TRIM 去掉 CHAR 类型尾随空格。参数 ent/site/keyCount/k{i}doc/k{i}seq。
+     */
+    public String queryDeliveryDatesByOrders(final Map<String, Object> params) {
+        int n = 0;
+        Object cnt = params.get("keyCount");
+        if (cnt instanceof Number) n = ((Number) cnt).intValue();
+        else if (cnt != null) { try { n = Integer.parseInt(String.valueOf(cnt).trim()); } catch (Exception e) { n = 0; } }
+        if (n <= 0) return "SELECT NULL AS docno, NULL AS seq, NULL AS deliverydate FROM dual WHERE 1=0";
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (i > 0) in.append(",");
+            in.append("(#{k").append(i).append("doc},#{k").append(i).append("seq})");
+        }
+        StringBuilder sb = new StringBuilder();
+        // 序号直接 TO_CHAR 输出字符串，避免 NUMBER 列返回 1.0 与请求串 '1' 无法匹配
+        sb.append("SELECT TRIM(xmdddocno) AS docno, TRIM(TO_CHAR(xmddseq)) AS seq, MAX(xmdd011) AS deliverydate ");
+        sb.append("FROM xmdd_t WHERE xmddent = TO_NUMBER(#{ent}) AND xmddsite = #{site} ");
+        sb.append("AND (TRIM(xmdddocno), TRIM(TO_CHAR(xmddseq))) IN (").append(in).append(") ");
+        sb.append("GROUP BY xmdddocno, xmddseq");
+        return sb.toString();
+    }
+
+    /**
      * 按订单行（来源单号 sfahuc004 + 来源序号 sfahuc005）查询已排工单合计数量
      *   ypgds = sum(sfahuc003)，即该订单行累计已排工单数
      * 用于判断订单行是否已排完：ypgds 与订单需求量比较，= 订单量即排完；< 订单量则可继续排
@@ -371,12 +477,88 @@ public class SfaaSqlProvider {
     }
 
     /**
+     * 批量版 orderScheduledQtyByItem：按多个 (订单号, 订单序号) 组合一次聚合各品号已排工单数量。
+     * 用于右表回显批量补齐「订单可排数量」，替代前端逐行查询。
+     * 参数（Map）：sfahucent/sfahucsite + pairs：List<Map{no=订单号, seq=订单序号}>
+     * 返回列：sfahuc004 / sfahuc005 / sfahuc002 / ypgds
+     */
+    public String orderScheduledQtyByItemPairs(final Map<String, Object> params) {
+        Object raw = params.get("pairs");
+        java.util.List<?> pairs = (raw instanceof java.util.List) ? (java.util.List<?>) raw : java.util.Collections.emptyList();
+        if (pairs.isEmpty()) {
+            return "select NULL as sfahuc004 from dual where 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("select sfahuc004, sfahuc005, sfahuc002, sum(NVL(sfahuc003, 0)) ypgds ");
+        sb.append("from sfahuc_t ");
+        sb.append("where sfahucent = TO_NUMBER(#{sfahucent}) ");
+        sb.append("  and sfahucsite = #{sfahucsite} ");
+        sb.append("  and (");
+        for (int i = 0; i < pairs.size(); i++) {
+            if (i > 0) sb.append(" or ");
+            Object po = pairs.get(i);
+            String seq = "";
+            if (po instanceof Map && ((Map<?, ?>) po).get("seq") != null) {
+                seq = String.valueOf(((Map<?, ?>) po).get("seq")).trim();
+            }
+            sb.append("(sfahuc004 = #{pairs[").append(i).append("].no} and ");
+            if (seq.isEmpty()) {
+                sb.append("sfahuc005 IS NULL)");
+            } else {
+                sb.append("sfahuc005 = TO_NUMBER(NULLIF(#{pairs[").append(i).append("].seq},'')))");
+            }
+        }
+        sb.append(") ");
+        sb.append("group by sfahuc004, sfahuc005, sfahuc002 ");
+        return sb.toString();
+    }
+
+    /**
+     * 按 订单行(订单号 sfakuc004 + 订单序号 sfakuc005 + 品号 sfakuc002) 查询已排程数量合计
+     *   ypgds = sum(TO_NUMBER(NVL(sfakuc016, '0')))，即该订单行累计已排程数量(sfakuc016)
+     * 数据源：sfakuc_t（物料计划排程档；sfakuc016=排程数量）
+     * 用于计算「订单未排量 = 订单需求量 - 已排程数量」
+     * 过滤条件：账套(sfakucent)/据点(sfakucsite) 固定；订单号(sfakuc004)/订单序号(sfakuc005)/品号(sfakuc002) 必填
+     * 分组：sfakucent, sfakucsite, sfakuc004, sfakuc005, sfakuc002
+     * 注：入参沿用控制器键名 sfahucent/sfahucsite/sfahuc004/...，绑定到 sfakuc_t 对应列
+     */
+    public String orderUnscheduledQty(final Map<String, Object> params) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("select sfakuc004, sfakuc005, sfakuc002, sum(TO_NUMBER(NVL(sfakuc016, '0'))) ypgds ");
+        sb.append("from sfakuc_t ");
+        sb.append("where sfakucent = TO_NUMBER(#{sfahucent}) ");
+        sb.append("  and sfakucsite = #{sfahucsite} ");
+        sb.append("  and sfakuc004 = #{sfahuc004} ");
+        sb.append("  and sfakuc005 = #{sfahuc005} ");
+        sb.append("  and sfakuc002 = #{sfahuc002} ");
+        sb.append("group by sfakucent, sfakucsite, sfakuc004, sfakuc005, sfakuc002 ");
+        return sb.toString();
+    }
+
+    /**
+     * 主计划档保存时同步工单预计开工/完工日期（2026-11-25）。
+     * 只更新 sfaa019/sfaa020，不碰 sfaa022/023（来源单号/序号由 ERP 工单自身维护，
+     * 不能复用 syncSfaaFromSfahuc——那个会连来源单号一起改）。
+     * 参数：ent/site/docno(工单号)/sd(预计开工)/ed(预计完工)；日期为空的字段不更新。
+     */
+    public String updateEstimatedDates(final Map<String, Object> params) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("UPDATE sfaa_t SET ");
+        sb.append("  sfaa019 = CASE WHEN #{sd} IS NOT NULL AND #{sd} <> '' ");
+        sb.append("    THEN TO_DATE(SUBSTR(#{sd},1,10),'YYYY-MM-DD') ELSE sfaa019 END, ");
+        sb.append("  sfaa020 = CASE WHEN #{ed} IS NOT NULL AND #{ed} <> '' ");
+        sb.append("    THEN TO_DATE(SUBSTR(#{ed},1,10),'YYYY-MM-DD') ELSE sfaa020 END ");
+        sb.append("WHERE sfaaent = TO_NUMBER(#{ent}) AND sfaasite = #{site} AND sfaadocno = #{docno}");
+        return sb.toString();
+    }
+
+    /**
      * 将 sfahuc_t 的 订单号(sfahuc004)/订单序号(sfahuc005)/预计开工(sfahuc006)/预计完工(sfahuc007)
      * 同步回写 sfaa_t 对应字段（sfaa022/sfaa023/sfaa019/sfaa020）
      * 匹配：sfaaent=ent and sfaasite=site and sfaadocno=docno（工单号务必对应，避免误更新）
      * 规则：源值非空 且（目标列当前值不同 或 目标列为空）时才更新该列，否则保持原值
      *   - 字符字段(022/023) 直接比较赋值
-     *   - 日期字段(019/020) 用 TO_DATE(#{sd},'YYYY-MM-DD') 转换后比较/赋值，避免隐式转换风险
+     *   - 日期字段(019/020) 用 TO_DATE(SUBSTR(?,1,10),'YYYY-MM-DD') 转换后比较/赋值，避免 ORA-01830
      */
     public String syncSfaaFromSfahuc(final Map<String, Object> params) {
         StringBuilder sb = new StringBuilder();
@@ -391,6 +573,43 @@ public class SfaaSqlProvider {
         sb.append("  sfaa019 = CASE WHEN #{sd} IS NOT NULL AND (TO_DATE(SUBSTR(#{sd},1,10),'YYYY-MM-DD') <> sfaa019 OR sfaa019 IS NULL) THEN TO_DATE(SUBSTR(#{sd},1,10),'YYYY-MM-DD') ELSE sfaa019 END, ");
         sb.append("  sfaa020 = CASE WHEN #{ed} IS NOT NULL AND (TO_DATE(SUBSTR(#{ed},1,10),'YYYY-MM-DD') <> sfaa020 OR sfaa020 IS NULL) THEN TO_DATE(SUBSTR(#{ed},1,10),'YYYY-MM-DD') ELSE sfaa020 END ");
         sb.append("WHERE sfaaent = TO_NUMBER(#{ent}) AND sfaasite = #{site} AND sfaadocno = #{docno}");
+        return sb.toString();
+    }
+
+    /**
+     * 车间计划排程「审核」联动：若工单当前状态为已审核(Y)，更新为已发放(F)。
+     * 同时把 sfaaud012 写为「审核码来自排程系统」，标注该工单状态是排程系统更新的。
+     * 仅在 TRIM(sfaastus)='Y' 时更新，其余状态（F/C/M/N/X）保持不变；
+     * TRIM 是因 ERP 列多为 CHAR，存值可能带尾空格。
+     */
+    public String releaseSfaaIfApproved(final Map<String, Object> params) {
+        return "UPDATE sfaa_t SET sfaastus = 'F', sfaaud012 = '审核码来自排程系统' " +
+                "WHERE sfaaent = TO_NUMBER(#{ent}) AND sfaasite = #{site} AND sfaadocno = #{docno} " +
+                "AND TRIM(sfaastus) = 'Y'";
+    }
+
+    /**
+     * 批量版：按多个订单号一次查询 sfahuc_t 各品号已排数量（ypgds）。
+     * 用于批量 BOM 展开时计算订单可排数量 ddkpsj，避免每个订单独立查一次。
+     * 参数（Map）：sfahucent/sfahucsite 固定；orderNos(订单号 List)
+     */
+    public String orderScheduledQtyByItemBatch(final Map<String, Object> params) {
+        Object rawNos = params.get("orderNos");
+        java.util.List<?> orderNos = (rawNos instanceof java.util.List) ? (java.util.List<?>) rawNos : java.util.Collections.emptyList();
+        if (orderNos.isEmpty()) {
+            return "SELECT NULL AS sfahuc002, 0 AS ypgds FROM dual WHERE 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT sfahuc002, SUM(NVL(sfahuc003, 0)) ypgds ");
+        sb.append("FROM sfahuc_t ");
+        sb.append("WHERE sfahucent = TO_NUMBER(#{sfahucent}) AND sfahucsite = #{sfahucsite} ");
+        sb.append("AND sfahuc004 IN (");
+        for (int i = 0; i < orderNos.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append("#{orderNos[").append(i).append("]}");
+        }
+        sb.append(") ");
+        sb.append("GROUP BY sfahuc002");
         return sb.toString();
     }
 }

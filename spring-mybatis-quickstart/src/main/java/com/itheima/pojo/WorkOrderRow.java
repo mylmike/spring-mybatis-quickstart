@@ -27,10 +27,12 @@ public class WorkOrderRow {
     private String sfba023;     // 标准应发数量
     private String sfba024;     // 调整应发数
     private String sfba013;     // 总应发数
+    private String sfba016;     // 已发料量
     private String sfba017;     // 报废数量
     private String sfba025;     // 超领数量
     private String sfba009;     // 是否倒扣料
     private String sfba028;     // 是否客供料
+    private String imaf013;     // 补货策略(1采购件/2自制件/3委外件，来自 imaf_t)
 
     // ====== getter/setter ======
 
@@ -91,6 +93,9 @@ public class WorkOrderRow {
     public String getSfba013() { return sfba013; }
     public void setSfba013(String sfba013) { this.sfba013 = sfba013; }
 
+    public String getSfba016() { return sfba016; }
+    public void setSfba016(String sfba016) { this.sfba016 = sfba016; }
+
     public String getSfba017() { return sfba017; }
     public void setSfba017(String sfba017) { this.sfba017 = sfba017; }
 
@@ -102,4 +107,7 @@ public class WorkOrderRow {
 
     public String getSfba028() { return sfba028; }
     public void setSfba028(String sfba028) { this.sfba028 = sfba028; }
+
+    public String getImaf013() { return imaf013; }
+    public void setImaf013(String imaf013) { this.imaf013 = imaf013; }
 }

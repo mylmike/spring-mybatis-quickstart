@@ -81,4 +81,85 @@ public class SfaaBomSqlProvider {
     private boolean hasText(Object val) {
         return val != null && !String.valueOf(val).trim().isEmpty();
     }
+
+    /**
+     * 批量版：按多个订单号+序号一次查询 sfaa_t（用于批量 BOM 展开）。
+     * 参数（Map）：ent/site/lang 固定；orderNos(订单号 List)、orderSeqs(订单序号 List，可选)
+     * 返回字段与 queryByOrder 相同，方便 Java 侧直接复用
+     */
+    public String queryByOrderBatch(final Map<String, Object> params) {
+        Object rawNos = params.get("orderNos");
+        java.util.List<?> orderNos = (rawNos instanceof java.util.List) ? (java.util.List<?>) rawNos : java.util.Collections.emptyList();
+        if (orderNos.isEmpty()) {
+            return "SELECT NULL AS sfaa010, NULL AS sfaadocno, NULL AS sfaa068, NULL AS sfaa019, NULL AS sfaa020, NULL AS sfaa012, NULL AS sfaa050, NULL AS sfaa049, NULL AS sfaastus, NULL AS ooefl003 FROM dual WHERE 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT sfaa010, sfaadocno, sfaa068, ");
+        sb.append("TO_CHAR(sfaa019,'YYYY-MM-DD') AS sfaa019, ");
+        sb.append("TO_CHAR(sfaa020,'YYYY-MM-DD') AS sfaa020, ");
+        sb.append("sfaa012, sfaa050, sfaa049, sfaastus, ");
+        sb.append("o.ooefl003 AS ooefl003 ");
+        sb.append("FROM sfaa_t ");
+        sb.append("LEFT JOIN ooefl_t o ON o.ooeflent = sfaaent AND o.ooefl001 = sfaa068 AND o.ooefl002 = #{lang} ");
+        sb.append("WHERE sfaaent = TO_NUMBER(#{ent}) AND sfaasite = #{site} ");
+        sb.append("AND sfaa022 IN (");
+        for (int i = 0; i < orderNos.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append("#{orderNos[").append(i).append("]}");
+        }
+        sb.append(") ");
+        Object rawSeqs = params.get("orderSeqs");
+        java.util.List<?> orderSeqs = (rawSeqs instanceof java.util.List) ? (java.util.List<?>) rawSeqs : null;
+        if (orderSeqs != null && !orderSeqs.isEmpty()) {
+            sb.append("AND sfaa023 IN (");
+            for (int i = 0; i < orderSeqs.size(); i++) {
+                if (i > 0) sb.append(",");
+                sb.append("#{orderSeqs[").append(i).append("]}");
+            }
+            sb.append(") ");
+        }
+        sb.append("ORDER BY sfaa010, sfaadocno");
+        return sb.toString();
+    }
+
+    /**
+     * 批量版：按多个订单号+序号一次查询 sfahuc_t + sfaa_t 排程档工单（用于批量 BOM 展开）。
+     * 参数（Map）：ent/site/lang 固定；orderNos(订单号 List)、orderSeqs(订单序号 List，可选)
+     * 返回字段与 queryBySchedule 相同
+     */
+    public String queryByScheduleBatch(final Map<String, Object> params) {
+        Object rawNos = params.get("orderNos");
+        java.util.List<?> orderNos = (rawNos instanceof java.util.List) ? (java.util.List<?>) rawNos : java.util.Collections.emptyList();
+        if (orderNos.isEmpty()) {
+            return "SELECT NULL AS sfaa010, NULL AS sfaadocno, NULL AS sfaa068, NULL AS sfaa019, NULL AS sfaa020, NULL AS sfaa012, NULL AS sfaa050, NULL AS sfaa049, NULL AS sfaastus, NULL AS ooefl003 FROM dual WHERE 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT sfaa010, sfaadocno, sfaa068, ");
+        sb.append("TO_CHAR(sfaa019,'YYYY-MM-DD') AS sfaa019, ");
+        sb.append("TO_CHAR(sfaa020,'YYYY-MM-DD') AS sfaa020, ");
+        sb.append("sfaa012, sfaa050, sfaa049, sfaastus, ");
+        sb.append("o.ooefl003 AS ooefl003 ");
+        sb.append("FROM sfahuc_t ");
+        sb.append("LEFT JOIN sfaa_t ON sfaaent = sfahucent AND sfaadocno = sfahuc001 ");
+        sb.append("LEFT JOIN ooefl_t o ON o.ooeflent = sfahucent AND o.ooefl001 = sfaa068 AND o.ooefl002 = #{lang} ");
+        sb.append("WHERE sfahucent = TO_NUMBER(#{ent}) AND sfahucsite = #{site} ");
+        sb.append("AND sfahuc004 IN (");
+        for (int i = 0; i < orderNos.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append("#{orderNos[").append(i).append("]}");
+        }
+        sb.append(") ");
+        Object rawSeqs = params.get("orderSeqs");
+        java.util.List<?> orderSeqs = (rawSeqs instanceof java.util.List) ? (java.util.List<?>) rawSeqs : null;
+        if (orderSeqs != null && !orderSeqs.isEmpty()) {
+            sb.append("AND sfahuc005 IN (");
+            for (int i = 0; i < orderSeqs.size(); i++) {
+                if (i > 0) sb.append(",");
+                sb.append("#{orderSeqs[").append(i).append("]}");
+            }
+            sb.append(") ");
+        }
+        sb.append("ORDER BY sfaa010, sfaadocno");
+        return sb.toString();
+    }
 }
