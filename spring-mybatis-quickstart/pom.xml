@@ -14,6 +14,8 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <spring-boot.version>3.0.2</spring-boot.version>
+        <!-- 2026-12-06：保留默认跳过测试的行为，但允许 -DskipTests=false 跑纯单元测试 -->
+        <skipTests>true</skipTests>
     </properties>
     <dependencies>
         <dependency>
@@ -121,8 +123,8 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.0.0</version>
                 <configuration>
-                    <!-- 测试需要连内网 Oracle(192.168.0.81)，开发/打包环境不可达，默认跳过测试 -->
-                    <skipTests>true</skipTests>
+                    <!-- 默认跳过测试（部分集成测试需连内网 Oracle）；跑纯单元测试用 -DskipTests=false -->
+                    <skipTests>${skipTests}</skipTests>
                 </configuration>
             </plugin>
             <plugin>

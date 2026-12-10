@@ -69,6 +69,87 @@ public class BomSqlProvider {
     }
 
     /**
+     * 销售预测 BOM 根节点（2026-12-06）：/queryOrderBom 的 forecastMode 分支数据源。
+     * 返回列名与 queryXmddItems 对齐，复用原根节点构建/树展开/工单关联逻辑：
+     *   xmdddocno ← xmdcucdocno（物理列，主键第 3 列；导入时写 'YL'+开单日 YYYY/MM/DD）
+     *   xmddseq   ← xmdcucseq（项次当订单序号）
+     *   xmdd001   ← xmdcuc001（预测品号）
+     *   xmdd005/xmdd014 ← xmdcuc004（预测数量；预测单无已出货，两个都当需求数量）
+     *   xmdd011   ← xmdcuc002（预计交货日当订单交期）
+     * 注意：2026-12-06 实测 DSDATA.XMDCUC_T 已含 xmdcuc004 / xmdcucdocno。
+     */
+    public String queryXmdcucItems(final Map<String, Object> params) {
+        return new SQL() {{
+            SELECT("xmdcucdocno AS xmdddocno");
+            SELECT("xmdcucseq AS xmddseq");
+            SELECT("xmdcuc001 AS xmdd001");
+            // 2026-12-06：xmdcuc005 已改存「计算后展开行数」(NUMBER(5,0))，不能再当主件品号读出来；
+            // 采购件成本中心需要的 parentItem 由前端计算请求透传，不从预测表取该列。
+            SELECT("xmdcuc004 AS xmdd005");
+            SELECT("xmdcuc004 AS xmdd014");
+            SELECT("TO_CHAR(xmdcuc002, 'YYYY-MM-DD') AS xmdd011");
+            FROM("xmdcuc_t");
+            WHERE("xmdcucent = #{ent}");
+            WHERE("xmdcucsite = #{site}");
+            WHERE("xmdcuc004 > 0");
+            Object docNo = params.get("xmdcucdocno");
+            if (docNo != null && !String.valueOf(docNo).trim().isEmpty()) {
+                WHERE("xmdcucdocno = #{xmdcucdocno}");
+            }
+            Object seq = params.get("xmdcucseq");
+            if (seq != null && !String.valueOf(seq).trim().isEmpty()) {
+                // 项次是 NUMBER：显式 TO_NUMBER，别让字符串参数隐式转换把索引弄失效
+                WHERE("xmdcucseq = TO_NUMBER(#{xmdcucseq})");
+            }
+            Object itemNo = params.get("xmdcuc001");
+            if (itemNo != null && !String.valueOf(itemNo).trim().isEmpty()) {
+                WHERE("xmdcuc001 = #{xmdcuc001}");
+            }
+            // 2026-12-07：xmdcuc_t 主键第 4 列是预计交货日；同项次不同交货日是不同预测行，
+            // 必须按交货日收窄，否则点 2027-01-01 的行会取到 2027-07-01 的数量/交期。
+            Object shipDate = params.get("xmdcuc002");
+            if (shipDate != null && !String.valueOf(shipDate).trim().isEmpty()) {
+                WHERE("xmdcuc002 = TO_DATE(#{xmdcuc002}, 'YYYY-MM-DD')");
+            }
+            ORDER_BY("xmdcuc003, xmdcucseq");
+        }}.toString();
+    }
+
+    /**
+     * 2026-12-08 销售预测后台非合并批量展开专用：按勾选的 (项次,品号,预计交货日) 精确取根节点。
+     * 与 queryXmdcucItems 的列映射完全一致；区别是不会把同单号未勾选行带进来，
+     * 避免「整单批量展开」偷改后台提交范围。调用方按 500 键分批，避免 OR 链过长。
+     */
+    public String queryXmdcucItemsByKeys(final Map<String, Object> params) {
+        Object rawKeys = params.get("forecastKeys");
+        java.util.List<?> keys = (rawKeys instanceof java.util.List) ? (java.util.List<?>) rawKeys
+                : java.util.Collections.emptyList();
+        String cols = "SELECT xmdcucdocno AS xmdddocno, xmdcucseq AS xmddseq, xmdcuc001 AS xmdd001, "
+                + "xmdcuc004 AS xmdd005, xmdcuc004 AS xmdd014, "
+                + "TO_CHAR(xmdcuc002, 'YYYY-MM-DD') AS xmdd011 FROM xmdcuc_t WHERE 1 = 0";
+        if (keys.isEmpty()) return cols;
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT xmdcucdocno AS xmdddocno, xmdcucseq AS xmddseq, xmdcuc001 AS xmdd001, ");
+        sb.append("xmdcuc004 AS xmdd005, xmdcuc004 AS xmdd014, ");
+        sb.append("TO_CHAR(xmdcuc002, 'YYYY-MM-DD') AS xmdd011 ");
+        sb.append("FROM xmdcuc_t WHERE xmdcucent = #{ent} AND xmdcucsite = #{site} ");
+        Object docNo = params.get("xmdcucdocno");
+        if (docNo != null && !String.valueOf(docNo).trim().isEmpty()) {
+            sb.append("AND xmdcucdocno = #{xmdcucdocno} ");
+        }
+        sb.append("AND xmdcuc004 > 0 AND (");
+        for (int i = 0; i < keys.size(); i++) {
+            if (i > 0) sb.append(" OR ");
+            sb.append("(xmdcucseq = TO_NUMBER(#{forecastKeys[").append(i).append("].seq}) ");
+            sb.append("AND xmdcuc001 = #{forecastKeys[").append(i).append("].item} ");
+            sb.append("AND xmdcuc002 = TO_DATE(#{forecastKeys[").append(i).append("].shipDate}, 'YYYY-MM-DD'))");
+        }
+        sb.append(")");
+        return sb.toString();
+    }
+
+    /**
      * 查询指定主件的下阶 BOM 子件（默认取 bmaa002 最小的生效版本）
      * 参数：ent(必填)、site(必填)、itemNo(必填，即 bmaa001)
      */
@@ -81,6 +162,8 @@ public class BomSqlProvider {
             SELECT("f.imaf013 AS imaf013");
             // 关联品号主档 imaa_t，取出虚拟件标志 imaa004（'X' = 虚拟件）
             SELECT("v.imaa004 AS imaa004");
+            // 2026-12-07：右表新增「单位」列取品号主档 imaa006（基本单位），与 BOM 用量单位 bmba010 区分
+            SELECT("v.imaa006 AS unit");
             // 关联品号描述 imaal_t，取出品名/规格（按语言）
             SELECT("al.imaal003 AS imaal003");
             SELECT("al.imaal004 AS imaal004");

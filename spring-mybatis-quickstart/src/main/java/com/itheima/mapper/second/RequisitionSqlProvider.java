@@ -72,6 +72,44 @@ public class RequisitionSqlProvider {
     }
 
     /**
+     * 批量版 queryRequisitionByOrder：按订单号 IN 列表一次查回这些订单下全部品号的请购单。
+     * 列口径与单条版一致，但不含 recvqty（已收货数量）：
+     *   原单条版 recvqty 是逐行相关子查询，批量返回数千行时等于执行数千次索引查找。
+     *   改由 Controller 拿到结果后，按去重的 (请购单号,序号) 用 queryRecvQtyByKeys 批量聚合再合并，口径相同。
+     * 【性能】WHERE 不再用 N 组 (订单号 AND 订单序号) OR 展开（实测 100 组会退化为全表扫，单批 7~26s），
+     *   改为订单号 IN 列表，可命中函数索引 IDX_PMDB050_ORDSEQ；同一订单的其它序号行由 Controller 精确过滤。
+     * 单批建议 keys ≤ 100，避免 SQL 过长与解析开销。
+     * 参数：ent / site / keys(List&lt;Map&gt;，元素含 orderno / orderseq)
+     */
+    public String queryRequisitionByOrderBatch(final Map<String, Object> params) {
+        Object raw = params.get("keys");
+        List<?> keys = (raw instanceof List) ? (List<?>) raw : java.util.Collections.emptyList();
+        if (keys.isEmpty()) {
+            return "SELECT NULL AS orderno, NULL AS orderseq, NULL AS itemno, NULL AS pmdocno, "
+                    + "NULL AS pmseq, NULL AS reqdate, 0 AS reqqty FROM dual WHERE 1 = 0";
+        }
+        final String orderNoExpr = "SUBSTR(p.pmdb050, 1, INSTR(p.pmdb050, '-', 1, 2) - 1)";
+        final String orderSeqExpr = "SUBSTR(p.pmdb050, INSTR(p.pmdb050, '-', 1, 2) + 1, "
+                + "CASE WHEN INSTR(p.pmdb050, '-', 1, 3) = 0 "
+                + "     THEN LENGTH(p.pmdb050) - INSTR(p.pmdb050, '-', 1, 2) "
+                + "     ELSE INSTR(p.pmdb050, '-', 1, 3) - INSTR(p.pmdb050, '-', 1, 2) - 1 END)";
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT ").append(orderNoExpr).append(" AS orderno, ");
+        sb.append(orderSeqExpr).append(" AS orderseq, ");
+        sb.append("p.pmdb004 AS itemno, p.pmdbdocno AS pmdocno, p.pmdbseq AS pmseq, ");
+        sb.append("TO_CHAR(p.pmdb030, 'YYYY-MM-DD') AS reqdate, p.pmdb006 AS reqqty ");
+        sb.append("FROM pmdb_t p ");
+        sb.append("WHERE p.pmdbent = #{ent} AND p.pmdbsite = #{site} AND ");
+        sb.append(orderNoExpr).append(" IN (");
+        for (int i = 0; i < keys.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append("#{keys[").append(i).append("].orderno}");
+        }
+        sb.append(")");
+        return sb.toString();
+    }
+
+    /**
      * 物料计划排程右表「请购单号」候选列表：按 需求品号(pmdb004) 抓取系统对应请购单。
      *
      * 来源：

@@ -36,6 +36,33 @@ public class SfalucSqlProvider {
     }
 
     /**
+     * 2026-12-07 性能优化：按品号列表一次查出计算所需属性，替代 calculateSfalucNode 里逐品号 queryItemPlanAttrs（BOM 节点级 N+1）。
+     * 生成 `SELECT #{items[0]} AS item FROM DUAL UNION ALL ...` 驱动表再左连字典，避免依赖临时表/PLSQL；
+     * ent/site 仍作为关联条件，品号继续 TRIM（ERP CHAR 列定长补空格口径不变）。
+     */
+    public String queryItemPlanAttrsBatch(final Map<String, Object> params) {
+        @SuppressWarnings("unchecked")
+        List<String> items = (List<String>) params.get("items");
+        if (items == null || items.isEmpty()) {
+            return "SELECT NULL AS item, NULL AS fixedLead, NULL AS variableLead, NULL AS variableLot, "
+                    + "NULL AS purchaseLot, NULL AS minPurchaseQty, NULL AS deliveryLead, NULL AS arrivalLead, NULL AS imaf013 "
+                    + "FROM DUAL WHERE 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder("SELECT x.item, f.imaf145 AS purchaseLot, f.imaf146 AS minPurchaseQty, "
+                + "f.imaf171 AS deliveryLead, f.imaf172 AS arrivalLead, f.imaf013 AS imaf013, "
+                + "ie.imae071 AS fixedLead, ie.imae072 AS variableLead, ie.imae073 AS variableLot FROM (");
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(" UNION ALL ");
+            sb.append("SELECT #{items[").append(i).append("]} AS item FROM DUAL");
+        }
+        sb.append(") x LEFT OUTER JOIN imaf_t f ON f.imafent = TO_NUMBER(#{ent}) AND f.imafsite = #{site} "
+                + "AND TRIM(f.imaf001) = TRIM(x.item) "
+                + "LEFT OUTER JOIN imae_t ie ON ie.imaeent = TO_NUMBER(#{ent}) AND ie.imaesite = #{site} "
+                + "AND TRIM(ie.imae001) = TRIM(x.item)");
+        return sb.toString();
+    }
+
+    /**
      * 最近一个计划编号：psoz002 为按时间生成的编号（14 位时间戳），直接 MAX 可走 PSOZ_PK 前缀。
      * 一次请求只查一次，结果传给 queryStockByPlan，避免逐品号重复扫描计划档。
      */

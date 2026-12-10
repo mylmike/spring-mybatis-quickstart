@@ -18,6 +18,10 @@ public interface SfalucMapper {
     @SelectProvider(type = SfalucSqlProvider.class, method = "queryItemPlanAttrs")
     Map<String, Object> queryItemPlanAttrs(Map<String, Object> params);
 
+    /** 2026-12-07 性能优化：按多个品号一次取计算属性，替代逐节点 queryItemPlanAttrs */
+    @SelectProvider(type = SfalucSqlProvider.class, method = "queryItemPlanAttrsBatch")
+    List<Map<String, Object>> queryItemPlanAttrsBatch(Map<String, Object> params);
+
     /** 取当前账套+据点下最近一个计划编号（psoz002 按时间生成，直接 MAX） */
     @SelectProvider(type = SfalucSqlProvider.class, method = "queryLatestPlanNo")
     Map<String, Object> queryLatestPlanNo(Map<String, Object> params);

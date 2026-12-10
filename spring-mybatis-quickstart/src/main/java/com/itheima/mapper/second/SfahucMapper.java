@@ -141,7 +141,7 @@ public interface SfahucMapper {
                                                              @Param("keys") List<Map<String, String>> keys);
 
     @Insert("insert into sfahuc_t " +
-            "(sfahucent,sfahucsite,sfahucdocno,sfahucseq,sfahuc001,sfahuc002,sfahuc003,sfahuc004,sfahuc005,sfahuc006,sfahuc007,sfahuc008,sfahuc009,sfahuc010,sfahuc011,sfahuc012,sfahuc013,sfahuc014,sfahuc015,sfahuc016,sfahuc022,sfahuc023,sfahuc025,sfahuc026,sfahucstus,sfahuccrtdt,sfahuccrtid) " +
+            "(sfahucent,sfahucsite,sfahucdocno,sfahucseq,sfahuc001,sfahuc002,sfahuc003,sfahuc004,sfahuc005,sfahuc006,sfahuc007,sfahuc008,sfahuc009,sfahuc010,sfahuc011,sfahuc012,sfahuc013,sfahuc014,sfahuc015,sfahuc016,sfahuc022,sfahuc023,sfahuc025,sfahuc026,sfahuc027,sfahuc028,sfahuc029,sfahucstus,sfahuccrtdt,sfahuccrtid) " +
             "values (" +
             "TO_NUMBER(#{sfahucent}),#{sfahucsite},#{sfahucdocno},TO_NUMBER(NULLIF(#{sfahucseq},''))," +
             "#{sfahuc001},#{sfahuc002},TO_NUMBER(NULLIF(#{sfahuc003},'')),#{sfahuc004},TO_NUMBER(NULLIF(#{sfahuc005},''))," +
@@ -151,6 +151,8 @@ public interface SfahucMapper {
             "TO_DATE(SUBSTR(NULLIF(#{sfahuc022},''),1,10),'YYYY-MM-DD')," +
             "#{sfahuc023,jdbcType=VARCHAR},#{sfahuc025,jdbcType=VARCHAR}," +
             "TO_NUMBER(NULLIF(#{sfahuc026},''))," +
+            "TO_DATE(SUBSTR(NULLIF(#{sfahuc027},''),1,10),'YYYY-MM-DD')," +
+            "TO_NUMBER(NULLIF(#{sfahuc028},'')),#{sfahuc029,jdbcType=VARCHAR}," +
             "NVL(#{sfahucstus},'N'),sysdate,#{sfahuccrtid})")
     int insert(sfahuc record);
 
@@ -164,7 +166,8 @@ public interface SfahucMapper {
             "sfahuc012=TO_NUMBER(NULLIF(#{sfahuc012},'')),sfahuc013=TO_NUMBER(NULLIF(#{sfahuc013},'')),sfahuc014=TO_NUMBER(NULLIF(#{sfahuc014},'')),sfahuc015=TO_NUMBER(NULLIF(#{sfahuc015},'')),sfahuc016=TO_NUMBER(NULLIF(#{sfahuc016,jdbcType=VARCHAR},''))," +
             "sfahuc022=TO_DATE(SUBSTR(NULLIF(#{sfahuc022},''),1,10),'YYYY-MM-DD')," +
             "sfahuc025=#{sfahuc025,jdbcType=VARCHAR}," +
-            "sfahuc026=TO_NUMBER(NULLIF(#{sfahuc026},'')) " +
+            "sfahuc026=TO_NUMBER(NULLIF(#{sfahuc026},''))," +
+            "sfahuc029=#{sfahuc029,jdbcType=VARCHAR} " +
             "where sfahucdocno=#{sfahucdocno} and sfahucseq=TO_NUMBER(#{sfahucseq})")
     int update(sfahuc record);
 
@@ -178,6 +181,25 @@ public interface SfahucMapper {
                          @Param("site") String site,
                          @Param("workOrderNo") String workOrderNo,
                          @Param("kits") String kits);
+
+    /**
+     * 批量版 updateSfahucKits：一次 UPDATE 回写一批工单的齐套数 sfahuc017。
+     * 原逐工单调用时，每条 UPDATE 的 WHERE 用 TRIM(sfahuc001) 只能全表扫，几十~几百张工单会放大成大量全表扫描；
+     * 这里合并成一条 CASE，全表只扫一次，结果与逐条更新完全一致（同一工单号以最后一条为准由调用方去重）。
+     * 参数 list 元素：workOrderNo / kits。
+     */
+    @Update({"<script>",
+            "UPDATE sfahuc_t SET sfahuc017 = CASE TRIM(sfahuc001) ",
+            "<foreach collection='list' item='it'>",
+            " WHEN TRIM(#{it.workOrderNo}) THEN TO_NUMBER(NULLIF(#{it.kits},'')) ",
+            "</foreach>",
+            " ELSE sfahuc017 END ",
+            "WHERE sfahucent = TO_NUMBER(#{ent}) AND TRIM(sfahucsite) = TRIM(#{site}) ",
+            " AND TRIM(sfahuc001) IN ",
+            "<foreach collection='list' item='it' open='(' separator=',' close=')'>TRIM(#{it.workOrderNo})</foreach>",
+            "</script>"})
+    int updateSfahucKitsBatch(@Param("ent") String ent, @Param("site") String site,
+                              @Param("list") List<Map<String, Object>> list);
 
     /**
      * 自动计算齐套性：按「已发料套数(sfaa049) + 齐套数(sfahuc017) >= 生产数量(sfaa012)」回写是否齐套(sfahuc019)。
@@ -255,6 +277,24 @@ public interface SfahucMapper {
                       @Param("workOrders") List<String> workOrders);
 
     /**
+     * 同一工单在 sfahuc_t 被排多次时，取最早开工/最晚完工，用于回写 sfaa_t.sfaa019/020。
+     * 返回列：wo / minStart / maxEnd（均 TO_CHAR 成 YYYY-MM-DD）。
+     */
+    @Select({"<script>",
+            "SELECT TRIM(sfahuc001) AS wo, ",
+            " TO_CHAR(MIN(sfahuc006), 'YYYY-MM-DD') AS minStart, ",
+            " TO_CHAR(MAX(sfahuc007), 'YYYY-MM-DD') AS maxEnd ",
+            "FROM sfahuc_t ",
+            "WHERE sfahucent = TO_NUMBER(#{ent}) AND sfahucsite = #{site} ",
+            " AND TRIM(sfahuc001) IN ",
+            "<foreach collection='workOrders' item='wo' open='(' separator=',' close=')'>TRIM(#{wo})</foreach>",
+            "GROUP BY TRIM(sfahuc001)",
+            "</script>"})
+    List<Map<String, Object>> minMaxDatesByWorkOrders(@Param("ent") String ent,
+                                                      @Param("site") String site,
+                                                      @Param("workOrders") List<String> workOrders);
+
+    /**
      * 按表主键更新：账套 + 据点 + 工单号 + 品号
      * 主键四列（sfahucent + sfahucsite + sfahuc001 + sfahuc002），用于精确定位到单行
      * 注意：set 中【不包含】主键字段，避免把多行改成相同主键导致 ORA-00001
@@ -272,6 +312,14 @@ public interface SfahucMapper {
     int deleteByKey(Map<String, Object> params);
 
     /**
+     * 2026-12-03 重排前清理：查同一订单号+序号+品号下自动匹配(sfahuc023='Y')或占位行，
+     * 结果直接作为 /batchDeleteSfahuc 的入参复用既有删除逻辑（已审核拦截、sfajuc 同步、供给回写）。
+     * 参数：sfahucent / sfahucsite / orders:[{no,seq,item}]
+     */
+    @SelectProvider(type = SfahucSqlProvider.class, method = "listAutoScheduleRowsByOrders")
+    List<Map<String, Object>> listAutoScheduleRowsByOrders(Map<String, Object> params);
+
+    /**
      * 增量计算：查询各工单的计算状态与开工日期。
      * sfahuc024 为空 = 从未计算；sfahuc024 <= sfahucmoddt = 计算后被修改。
      * 返回列：wo / calcDate / modDate / workDate / orderNo / orderSeq
@@ -282,7 +330,9 @@ public interface SfahucMapper {
             "FROM sfahuc_t h LEFT JOIN sfaa_t a ON a.sfaaent = h.sfahucent " +
             "AND a.sfaasite = h.sfahucsite AND a.sfaadocno = h.sfahuc001 " +
             "WHERE h.sfahucent = TO_NUMBER(#{ent}) AND TRIM(h.sfahucsite) = TRIM(#{site}) " +
-            "AND TRIM(h.sfahuc001) <> '库存'")
+            // 2026-12-06：两类库存供应伪工单都不参与「按工单号」的增量范围/回写，
+            // 它们的齐套结果由 updateStockRowKits 按订单号+序号+品号专项回写。
+            "AND TRIM(h.sfahuc001) NOT IN ('库存', '可供应库存')")
     List<Map<String, Object>> queryCalcScope(@Param("ent") String ent, @Param("site") String site);
 
     /**
@@ -300,12 +350,13 @@ public interface SfahucMapper {
                                   @Param("groups") List<Map<String, Object>> groups);
 
     /**
-     * 库存行（工单号='库存'）齐套结果回写 sfahuc_t：
+     * 库存行（工单号='库存' / '可供应库存'）齐套结果回写 sfahuc_t：
+     *   2026-12-06 两类伪工单同口径：sfaa_t 无主档、无 BOM，都按库存行公式算，并同法回写。
      *   sfahuc018 = sfakuc018（成套数 = 计算后的库存可供应量）
      *   sfahuc019 = sfakuc019（是否齐套 = 可供应量是否等于未领量）
      *   sfahuc020 = sfakuc018（同成套数）、sfahuc021 = sfakuc019（同齐套标志）
      *   sfahuc024 = SYSTIMESTAMP（计算当时日期时间）
-     * 定位键：账套+据点+订单号(sfahuc004)+订单序号(sfahuc005)+品号(sfahuc002)+工单号='库存'。
+     * 定位键：账套+据点+订单号(sfahuc004)+订单序号(sfahuc005)+品号(sfahuc002)+工单号 IN 两类。
      * 坑点：sfahuc005 是 NUMBER，传字符串用 NULLIF+TO_NUMBER；工单号列 TRIM 兼容 CHAR 尾空格。
      *       必须是「单条 UPDATE」逐行调用：早先用 foreach 把多条 `UPDATE ...;` 拼成一条交给 JDBC，
      *       Oracle 报 ORA-00933（SQL command not properly ended）在第一个分号后的第二条 UPDATE 处。
@@ -316,7 +367,7 @@ public interface SfahucMapper {
             "sfahuc020 = TO_NUMBER(NULLIF(#{kitQty},'')), " +
             "sfahuc021 = NULLIF(#{kitFlag},''), sfahuc024 = SYSTIMESTAMP " +
             "WHERE sfahucent = TO_NUMBER(#{ent}) AND TRIM(sfahucsite) = TRIM(#{site}) " +
-            "AND TRIM(sfahuc001) = '库存' " +
+            "AND TRIM(sfahuc001) IN ('库存', '可供应库存') " +
             "AND TRIM(sfahuc004) = TRIM(#{orderNo}) " +
             "AND sfahuc005 = TO_NUMBER(NULLIF(#{orderSeq},'')) " +
             "AND TRIM(sfahuc002) = TRIM(#{itemNo})")
@@ -327,13 +378,14 @@ public interface SfahucMapper {
 
     /**
      * 库存行齐套标志回写物料计划档 sfakuc_t.sfakuc019：
-     * 库存行被排除在 calculateKitFlags（按工单号回写 sfakuc019）之外，且保存 sfakuc_t 时不写 sfakuc019，
-     * 导致其 sfakuc019 一直是 NULL。这里按 订单号+序号+品号+工单号='库存' 定位补写。
-     * 口径与 sfaadocno='库存' 的 kitFlag 一致：可供应量(sfakuc017) == 未领量(sfakuc014) 为 Y，否则 N。
+     * 库存行（'库存'/'可供应库存'）被排除在 calculateKitFlags（按工单号回写 sfakuc019）之外，
+     * 且保存 sfakuc_t 时不写 sfakuc019，导致其 sfakuc019 一直是 NULL。
+     * 这里按 订单号+序号+品号+工单号 IN 两类 定位补写。
+     * 两类口径一致：可供应量(sfakuc017) == 未领量(sfakuc014) 为 Y，否则 N。
      */
     @Update("UPDATE sfakuc_t SET sfakuc019 = NULLIF(#{kitFlag},'') " +
             "WHERE sfakucent = TO_NUMBER(#{ent}) AND TRIM(sfakucsite) = TRIM(#{site}) " +
-            "AND TRIM(sfakuc010) = '库存' " +
+            "AND TRIM(sfakuc010) IN ('库存', '可供应库存') " +
             "AND TRIM(sfakuc004) = TRIM(#{orderNo}) " +
             "AND sfakuc005 = TO_NUMBER(NULLIF(#{orderSeq},'')) " +
             "AND TRIM(sfakuc002) = TRIM(#{itemNo})")

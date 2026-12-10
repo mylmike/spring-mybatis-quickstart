@@ -4,6 +4,8 @@ dd/.codebuddy/
 # 前端依赖、构建产物
 dd/node_modules/
 dd/dist/
+dd/dist_fix/
+dd/dist_*/
 dd/.vscode/
 
 # 后端
@@ -21,12 +23,27 @@ deploy/*.local.properties
 
 .fake
 
-# CodeBuddy 项目记忆（AI 本地上下文，不入库）
+# CodeBuddy 项目记忆（AI 本地上下文，不入入库）
 .codebuddy/
+all_memories_backup.md
 
-# 商业资料等 Excel（敏感数据，不入库）
+# 商业资料类 Excel（敏感数据，不入库）
 *.xlsx
 
 # Postman 环境可能含 token，不入库
 .postman/
 postman/
+
+# 本地数据库只读探针脚本（含 dsdata 连接口令，绝不能入 GitHub）
+tmp_probe/
+
+# 临时诊断脚本（含内网服务器路径）
+check_append_diag.sh
+deploy/diag_*.sh
+
+# Word 临时锁文件
+~$*.docx
+
+# 根目录业务算法说明文档（数量算法口径，内部资料，不入 GitHub）
+/*.docx
+/*.png

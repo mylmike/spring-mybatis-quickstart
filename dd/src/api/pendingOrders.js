@@ -95,6 +95,40 @@ export function queryWorkOrderBySource(cond = {}) {
 }
 
 /**
+ * 批量关联工单（2026-12-01 P0-2 优化）：一次请求处理多组 (sfaa010, sfaa022, sfaa023)，
+ * 每组返回对应的关联工单列表，替代前端逐 key N 次串行调用。
+ * keys: [{ sfaa010, sfaa022, sfaa023 }, ...]，单批建议 ≤200。
+ * 返回 data: [{ sfaa010, sfaa022, sfaa023, master: [...] }] —— 按 key 分组。
+ */
+export function batchQueryWorkOrderBySource(cond = {}) {
+  const body = {
+    token: 'e6338a4acxw502kmf5dwr316ss8u0ymb',
+    sfaaent: cond.sfaaent ?? '60',
+    sfaasite: cond.sfaasite ?? 'NBYL',
+    sfaastus: cond.sfaastus ?? '',
+    keys: cond.keys ?? []
+  }
+  return api.post('/batchQueryWorkOrderBySource', body)
+}
+
+/**
+ * 批量候选工单（2026-12-01 P0-2 优化）：一次请求按品号列表批量查询 sfaa_t 候选工单，
+ * 返回按品号分组的结果。items: 去重后的品号数组，单批建议 ≤200。
+ * 返回 data: [{ sfaa010, master: [...] }] —— 按品号分组。
+ */
+export function batchQuerySchedulableWorkOrders(cond = {}) {
+  const body = {
+    token: 'e6338a4acxw502kmf5dwr316ss8u0ymb',
+    sfaaent: cond.sfaaent ?? '60',
+    sfaasite: cond.sfaasite ?? 'NBYL',
+    sfaastus: cond.sfaastus ?? '',
+    items: cond.items ?? [],
+    stockKeys: cond.stockKeys ?? []
+  }
+  return api.post('/batchQuerySchedulableWorkOrders', body)
+}
+
+/**
  * 删除已排程明细（/deleteSfahuc）
  * @param {Object} cond - sfahucent / sfahucsite / sfahuc001 工单号 /
  *   sfahuc002 品号 / sfahuc008 成本中心 / sfahuc004 订单号 / sfahuc005 订单序号
@@ -348,6 +382,34 @@ export function batchDeleteSfahuc(list = []) {
 }
 
 /**
+ * 2026-12-03 重排前清理：查同一「订单号+序号+品号」下的自动匹配行与占位行。
+ * 查到后用 batchDeleteSfahuc 删除，再重算订单已排量，避免旧自动行占满额度。
+ * @param {Object} cond - { sfahucent, sfahucsite, orders:[{no,seq,item}] }
+ */
+export function queryAutoScheduleRows(cond = {}) {
+  return api.post('/queryAutoScheduleRows', {
+    token: TOKEN,
+    sfahucent: cond.sfahucent ?? '60',
+    sfahucsite: cond.sfahucsite ?? 'NBYL',
+    orders: Array.isArray(cond.orders) ? cond.orders : []
+  })
+}
+
+/**
+ * 2026-12-03 可供应库存：SUM(inag008) - SUM(sfakuc016 where 开工日期<右表预计开工日)。
+ * @param {Object} cond - { ent, site, pairs:[{itemno,planStart}] }
+ * @returns {Promise} - { success, list:[{itemno,planStart,availqty}] }
+ */
+export function queryAvailableStockByItems(cond = {}) {
+  return api.post('/queryAvailableStockByItems', {
+    token: TOKEN,
+    ent: cond.ent ?? '60',
+    site: cond.site ?? 'NBYL',
+    pairs: Array.isArray(cond.pairs) ? cond.pairs : []
+  })
+}
+
+/**
  * 批量品号基础信息查询（/queryItemBasicInfoBatch）：按多个品号 IN 一次查出所有标准工时并算 UPPH，
  * 代替前端 fillUpph N 次单请求。
  */
@@ -405,8 +467,10 @@ export function saveSfahucSchedule(list = [], confirmOverSchedule = false) {
       sfahuc016: r.sfahuc016 ?? '',
       sfahuc022: r.sfahuc022 ?? '',
       sfahuc023: r.sfahuc023 ?? '',  // 是否计划排程自动匹配（Y/N）
-      sfahuc025: r.sfahuc025 ?? '',  // 上级工单号（2026-11-26，补齐此前映射遗漏）
-      sfahuc026: r.sfahuc026 ?? ''   // BOM层级（2026-11-26）
+      sfahuc025: r.sfahuc025 ?? '',  // 上级工单号（2026-12-04，直接上阶完整工单号串；多张空格分隔）
+      sfahuc029: r.sfahuc029 ?? '',  // 上阶品号（2026-12-09 新列，计算时与上级工单号一起带出；漏传会丢列）
+      sfahuc026: r.sfahuc026 ?? '',  // BOM层级（2026-11-26）
+      sfahuc028: r.sfahuc028 ?? ''   // 需求数量（2026-12-04，批处理逐阶计算结果）
     }))
   }
   return api.post('/saveSfahuc', body)
@@ -422,6 +486,21 @@ export function linkWorkOrdersForPlan(items = [], ent = '60', site = 'NBYL') {
     ent: ent || '60',
     site: site || 'NBYL',
     items: items.map(r => ({ docNo: r.docNo, docSeq: r.docSeq, itemNo: r.itemNo }))
+  })
+}
+
+/**
+ * 2026-12-03 主计划 Excel 导入专用：工单号+订单序号都留空时，按 订单号+品号 从 sfaa_t 适配工单。
+ * 后端按 sfaa022=docNo and sfaa010=itemNo 查，返回 [{docNo, itemNo, docSeq, workOrder, qty}]；
+ * 一张工单一行，前端按 docSeq(sfaa023) 拆行，qty 取 sfaa012（sfaa010 是品号不是数量）。
+ * @param {Array} items [{docNo, itemNo}]
+ */
+export function matchWorkOrdersForPlanImport(items = [], ent = '60', site = 'NBYL') {
+  return api.post('/matchPlanWorkOrdersByOrderItem', {
+    token: 'e6338a4acxw502kmf5dwr316ss8u0ymb',
+    ent: ent || '60',
+    site: site || 'NBYL',
+    items: items.map(r => ({ docNo: r.docNo, itemNo: r.itemNo }))
   })
 }
 
@@ -557,6 +636,12 @@ export function fetchBomTree(params = {}) {
   if (params.psabdocno) body.psabdocno = params.psabdocno
   if (params.psabseq) body.psabseq = params.psabseq
   if (params.psab001) body.psab001 = params.psab001
+  // 销售预测来源（2026-12-06）：根节点从 xmdcuc_t 取，单号='YL'+开单日(YYYY/MM/DD)、序号=xmdcucseq(项次)
+  if (params.xmdcucdocno) body.xmdcucdocno = params.xmdcucdocno
+  if (params.xmdcucseq) body.xmdcucseq = params.xmdcucseq
+  if (params.xmdcuc001) body.xmdcuc001 = params.xmdcuc001
+  // 2026-12-07 预测表主键第 4 列：预计交货日，同项次不同交货日必须分开定位
+  if (params.xmdcuc002) body.xmdcuc002 = params.xmdcuc002
   // 期初数据（表 K：A=订单号 B=订单序号 C=品号）：根节点按 C 品号展开
   if (params.kdocno) body.kdocno = params.kdocno
   if (params.kseq) body.kseq = params.kseq
@@ -590,6 +675,98 @@ export function fetchBatchBomTree(params = {}) {
 }
 
 /**
+ * 电子主计划批处理（2026-12-02）：提交后由后端异步执行
+ *   批量展开 → 生成排程明细 → 自动调整适配生产日期 → 保存 → 推送 OA(10021)。
+ * 只传主计划勾选行的业务键和主表日期，后端自己查 BOM/工单，关闭页面不影响执行。
+ * @param {Object} params - { userid, userName, deptNo, ent, site, x_flag,
+ *                            orders:[{orderNo, orderSeq, itemNo, startDate, endDate, planDate}] }
+ * @returns {Promise} - { success, taskId }
+ */
+export function submitMainPlanBatch(params = {}) {
+  return api.post('/submitMainPlanBatch', { token: TOKEN, ...params })
+}
+
+/** 批处理进度轮询：{ taskId, userid } → { progress, status, stage, result, cancelable } */
+export function queryMainPlanBatchProgress(params = {}) {
+  return api.post('/queryMainPlanBatchProgress', { token: TOKEN, ...params })
+}
+
+/** 重新打开页面时恢复最近任务进度：{ userid, ent } */
+export function queryLatestMainPlanBatch(params = {}) {
+  return api.post('/queryLatestMainPlanBatch', { token: TOKEN, ...params })
+}
+
+/** 随时终止批处理（协作式，后端在阶段边界退出）：{ taskId } */
+export function cancelMainPlanBatch(params = {}) {
+  return api.post('/cancelMainPlanBatch', { token: TOKEN, ...params })
+}
+
+/**
+ * 销售预测「后台计算」（2026-12-06）：与主计划/物料齐套批处理同款提交/进度/终止。
+ * 只算前端左表勾选的 orders，逐行复用 calculateSfaluc，浏览器关掉也能跑完。
+ * @param {Object} params - { userid, userName, ent, site, x_flag, orders:[{xmdddocno,xmddseq,xmdd001,xmdcucdocno,deliveryDate,parentItem}] }
+ */
+export function submitSalesForecastBatch(params = {}) {
+  return api.post('/submitSalesForecastBatch', { token: TOKEN, ...params })
+}
+/** 后台计算进度轮询：{ taskId, userid } → { progress, status, stage, result, cancelable, elapsedMs } */
+export function querySalesForecastBatchProgress(params = {}) {
+  return api.post('/querySalesForecastBatchProgress', { token: TOKEN, ...params })
+}
+/** 页面重开恢复最近任务：{ userid } */
+export function queryLatestSalesForecastBatch(params = {}) {
+  return api.post('/queryLatestSalesForecastBatch', { token: TOKEN, ...params })
+}
+/** 协作式终止：{ taskId } */
+export function cancelSalesForecastBatch(params = {}) {
+  return api.post('/cancelSalesForecastBatch', { token: TOKEN, ...params })
+}
+/**
+ * 2026-12-06 失败明细：{ taskId, userid } → { totalCount, successCount, failedCount, errors:[{lineNo,docNo,seq,item,type,reason,time}] }
+ * 进度窗「导出错误明细」按此结果在前端生成 xlsx，后端不依赖 Excel 库。
+ */
+export function querySalesForecastBatchErrors(params = {}) {
+  return api.post('/querySalesForecastBatchErrors', { token: TOKEN, ...params })
+}
+
+/** 2026-12-07 右表后台任务：查询勾选明细 / 导出数据整理，提交后返回 taskId */
+export function submitSalesForecastAsyncTask(params = {}) {
+  return api.post('/salesForecastAsync/submit', { token: TOKEN, ...params })
+}
+
+/** 2026-12-07 右表后台任务进度：done 时带 payload（query=tree/calcList，export=aoa） */
+export function querySalesForecastAsyncTaskProgress(params = {}) {
+  return api.post('/salesForecastAsync/progress', { token: TOKEN, ...params })
+}
+
+/** 2026-12-07 页面重开后按账号恢复最近一次后台查询/导出任务 */
+export function queryLatestSalesForecastAsyncTask(params = {}) {
+  return api.post('/salesForecastAsync/latest', { token: TOKEN, ...params })
+}
+
+/**
+ * 物料齐套性计算「一键后台提交」（2026-12-06）：与主计划批处理同款提交/进度/终止。
+ * 提交后由后端异步执行全量重算：清空 sfakuc_t → 展开工单 → 算齐套 → 批量保存/回写，
+ * 不需要浏览器停留；同一账套据点同时只允许一个任务。
+ * @param {Object} params - { userid, userName, ent, site, forceUnmatched }
+ */
+export function submitMaterialKitBatch(params = {}) {
+  return api.post('/submitMaterialKitBatch', { token: TOKEN, ...params })
+}
+/** 后台齐套进度轮询：{ taskId, userid } → { progress, status, stage, result, cancelable, elapsedMs } */
+export function queryMaterialKitBatchProgress(params = {}) {
+  return api.post('/queryMaterialKitBatchProgress', { token: TOKEN, ...params })
+}
+/** 页面重开恢复最近任务：{ userid, ent } */
+export function queryLatestMaterialKitBatch(params = {}) {
+  return api.post('/queryLatestMaterialKitBatch', { token: TOKEN, ...params })
+}
+/** 终止后台齐套任务：{ taskId }（协作式，阶段边界退出） */
+export function cancelMaterialKitBatch(params = {}) {
+  return api.post('/cancelMaterialKitBatch', { token: TOKEN, ...params })
+}
+
+/**
  * 需求评审：按订单物料展开 BOM 后自上而下计算，并把结果写入 sfaluc_t
  * @param {Object} params - 与 fetchBomTree 同口径：xmdddocno/xmddseq/xmdd001，备单传 psab* 与 source='backup'；
  *                          deliveryDate 为订单交期（根节点无父级时倒推用）
@@ -609,6 +786,12 @@ export function calculateSfaluc(params = {}) {
   if (params.psabdocno) body.psabdocno = params.psabdocno
   if (params.psabseq) body.psabseq = params.psabseq
   if (params.psab001) body.psab001 = params.psab001
+  // 销售预测：source='forecast' 时后端用这三键从 xmdcuc_t 取根节点（数量 xmdcuc004）
+  if (params.xmdcucdocno) body.xmdcucdocno = params.xmdcucdocno
+  if (params.xmdcucseq) body.xmdcucseq = params.xmdcucseq
+  if (params.xmdcuc001) body.xmdcuc001 = params.xmdcuc001
+  // 主件品号(上阶品号)：采购件成本中心取它的 imae035
+  if (params.parentItem) body.parentItem = params.parentItem
   return api.post('/calculateSfaluc', body)
 }
 
@@ -619,7 +802,11 @@ export function querySfaluc(params = {}) {
     ent: params.ent ?? '60',
     site: params.site ?? 'NBYL',
     xmdddocno: params.xmdddocno ?? '',
-    xmddseq: params.xmddseq ?? ''
+    xmddseq: params.xmddseq ?? '',
+    ...(params.source ? { source: params.source } : {}),
+    // 2026-12-07：合并模式明细只存一份，后端按预测单号读取整单合并结果
+    ...(params.mergeSameItemByShipDate !== undefined
+      ? { mergeSameItemByShipDate: params.mergeSameItemByShipDate } : {})
   })
 }
 
@@ -628,7 +815,8 @@ export function queryCalculatedOrders(params = {}) {
   return api.post('/queryCalculatedOrders', {
     token: 'e6338a4acxw502kmf5dwr316ss8u0ymb',
     ent: params.ent ?? '60',
-    site: params.site ?? 'NBYL'
+    site: params.site ?? 'NBYL',
+    ...(params.source ? { source: params.source } : {})
   })
 }
 
@@ -700,6 +888,21 @@ export function queryRequisitionByOrder(cond = {}) {
     itemno: cond.itemno ?? ''
   }
   return api.post('/queryRequisitionByOrder', body)
+}
+
+/**
+ * 采购件：批量按 (订单号,订单序号) 查该订单项次下全部品号的请购单。
+ * 自动计算展开阶段替代逐个订单项次请求。keys=[{orderno,orderseq}]，单批建议 ≤100。
+ * 返回 data：[{ orderno, orderseq, itemno, pmdocno, pmseq, reqdate, reqqty, recvqty }]
+ */
+export function queryRequisitionByOrderBatch(cond = {}) {
+  const body = {
+    token: 'e6338a4acxw502kmf5dwr316ss8u0ymb',
+    ent: cond.ent ?? '60',
+    site: cond.site ?? 'NBYL',
+    keys: cond.keys ?? []
+  }
+  return api.post('/queryRequisitionByOrderBatch', body)
 }
 
 /**
@@ -809,6 +1012,9 @@ export function saveMaterialPlan(payload = {}) {
     orderseq: payload.orderseq ?? '',
     added: payload.added ?? [],
     deleted: payload.deleted ?? [],
+    // 自动计算全量保存：跳过逐行判重，走后端 INSERT-SELECT + APPEND 批量直路径
+    // （表已 clear 清空，无主键冲突；逐行判重用 TRIM 导致索引失效，是保存 40s+ 的主因）
+    skipExistCheck: payload.skipExistCheck === true,
     // 操作人账号：新增 sfakuc_t 行时后端写入 sfakuccrtid / sfakuccrtdt
     userid: typeof localStorage !== 'undefined'
       ? (localStorage.getItem('userAccount') || (() => {
@@ -868,7 +1074,7 @@ export function deleteSfakucByGroups(cond = {}) {
   })
 }
 
-/** 库存行（工单号='库存'）齐套结果回写 sfahuc_t：按 订单号+序号+品号 定位 */
+/** 库存行（工单号='库存' / '可供应库存'）齐套结果回写 sfahuc_t：按 订单号+序号+品号 定位 */
 export function updateStockRowKits(cond = {}) {
   return api.post('/updateStockRowKits', {
     token: TOKEN, ent: cond.ent ?? '60', site: cond.site ?? 'NBYL', rows: cond.rows ?? []
@@ -898,6 +1104,20 @@ export function querySubWorkOrder(cond = {}) {
     orderno: cond.orderno ?? '',
     orderseq: cond.orderseq ?? '',
     itemno: cond.itemno ?? ''
+  })
+}
+
+/**
+ * 自制件 / 委外件：批量按 (订单号,订单序号,品号) 查对应生产工单（ROW_NUMBER 一次算完）。
+ * 自动计算展开阶段替代上千次逐 key 请求。keys=[{orderno,orderseq,itemno}]，单批建议 ≤300。
+ * 返回 data：[{ sfaadocno, sfaa012, sfaa050, sfaa020, orderno, orderseq, itemno }]
+ */
+export function querySubWorkOrderBatch(cond = {}) {
+  return api.post('/querySubWorkOrderBatch', {
+    token: TOKEN,
+    ent: cond.ent ?? '60',
+    site: cond.site ?? 'NBYL',
+    keys: cond.keys ?? []
   })
 }
 
@@ -996,6 +1216,58 @@ export function queryBackupOrders(cond = {}) {
   if (cond.imaal003) body.imaal003 = cond.imaal003
   if (cond.prodDept) body.prodDept = cond.prodDept
   return api.post('/queryBackupOrders', body)
+}
+
+/**
+ * 销售预测模块左表（2026-12-06 新增）：预测数据表 xmdcuc_t
+ * 入参键名与 queryUnfinishedOrders 保持一致（订单号/序号/品号/交期/开单日/品名/补货策略/生产部门）；
+ * 后端返回 xmdd* 键名，左表列定义与点击联动可直接复用。
+ * 数量取 xmdcuc004（需 DBA 加列），单号由后端按 'YL'+开单日(YYYY/MM/DD) 派生。
+ */
+export function queryForecastOrders(cond = {}) {
+  const body = {
+    token: 'e6338a4acxw502kmf5dwr316ss8u0ymb',
+    xmddent: cond.xmddent ?? '60',
+    xmddsite: cond.xmddsite ?? 'NBYL'
+  }
+  if (cond.xmdddocno) body.xmdddocno = cond.xmdddocno
+  if (cond.xmddseq) body.xmddseq = cond.xmddseq
+  if (cond.xmdd001) body.xmdd001 = cond.xmdd001
+  if (cond.xmdd011_start) body.xmdd011_start = cond.xmdd011_start
+  if (cond.xmdd011_end) body.xmdd011_end = cond.xmdd011_end
+  if (cond.xmdadocdt_start) body.xmdadocdt_start = cond.xmdadocdt_start
+  if (cond.xmdadocdt_end) body.xmdadocdt_end = cond.xmdadocdt_end
+  if (cond.imaal003) body.imaal003 = cond.imaal003
+  if (cond.imaf013) body.imaf013 = cond.imaf013
+  if (cond.prodDept) body.prodDept = cond.prodDept
+  // 2026-12-07 左表查询上限（后端默认5000，最大50000）；导入几百行时不再被旧上限300截断
+  if (cond.limit) body.limit = cond.limit
+  return api.post('/queryForecastOrders', body)
+}
+
+/**
+ * 销售预测 Excel 导入：前端解析后批量提交 rows（seq/itemNo/qty/deliveryDate/orderDate/site/parentItem主件品号）
+ * 后端按 (账套, 项次, 单号) 同键覆盖；单号由开单日按 'YL'+YYYY/MM/DD 生成。
+ */
+export function importForecastExcel(ent, site, rows = []) {
+  return api.post('/importForecastExcel', {
+    token: 'e6338a4acxw502kmf5dwr316ss8u0ymb',
+    ent: ent ?? '60',
+    site: site ?? 'NBYL',
+    rows
+  })
+}
+
+/**
+ * 2026-12-07 左表勾选删除：点「删除」只标记待删，点「保存」才物理删除。
+ * rows: [{ site, seq, deliveryDate, docno }]（预测表主键四列）
+ */
+export function deleteForecastRows(ent, rows = []) {
+  return api.post('/deleteForecastRows', {
+    token: 'e6338a4acxw502kmf5dwr316ss8u0ymb',
+    ent: ent ?? '60',
+    rows
+  })
 }
 
 /** 查询期初数据（表 K：A=订单号 B=订单序号 C=品号 D=数量） */

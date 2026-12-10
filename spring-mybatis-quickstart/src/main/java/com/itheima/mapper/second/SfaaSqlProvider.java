@@ -211,9 +211,9 @@ public class SfaaSqlProvider {
         sb.append("  from sfaa_t a ");
         sb.append("  left join ( ");
         sb.append("    select sfahuc001, ");
-        sb.append("           case when (sfahuc003 - 订单数) < 0 then 0 else (sfahuc003 - 订单数) end kpsl ");
+        sb.append("           case when (sfahuc003 - 已排量) < 0 then 0 else (sfahuc003 - 已排量) end kpsl ");
         sb.append("    from ( ");
-        sb.append("      select sfahuc001, sfahuc003, sum(NVL(sfahuc011,0)) 订单数, count(1) ");
+        sb.append("      select sfahuc001, sfahuc003, sum(NVL(sfahuc016,0)) 已排量, count(1) ");
         sb.append("      from sfahuc_t ");
         sb.append("      where sfahucent = TO_NUMBER(#{sfaaent}) and sfahucsite = #{sfaasite} ");
         sb.append("      group by sfahuc001, sfahuc003 ");
@@ -301,9 +301,9 @@ public class SfaaSqlProvider {
         sb.append("  from sfaa_t a ");
         sb.append("  left join ( ");
         sb.append("    select sfahuc001, ");
-        sb.append("           case when (sfahuc003 - 订单数) < 0 then 0 else (sfahuc003 - 订单数) end kpsl ");
+        sb.append("           case when (sfahuc003 - 已排量) < 0 then 0 else (sfahuc003 - 已排量) end kpsl ");
         sb.append("    from ( ");
-        sb.append("      select sfahuc001, sfahuc003, sum(NVL(sfahuc011,0)) 订单数, count(1) ");
+        sb.append("      select sfahuc001, sfahuc003, sum(NVL(sfahuc016,0)) 已排量, count(1) ");
         sb.append("      from sfahuc_t ");
         sb.append("      where sfahucent = TO_NUMBER(#{sfaaent}) and sfahucsite = #{sfaasite} ");
         sb.append("      group by sfahuc001, sfahuc003 ");
@@ -381,6 +381,38 @@ public class SfaaSqlProvider {
     }
 
     /**
+     * 2026-12-03 主计划 Excel 导入：工单号+订单序号都留空时，仅按 订单号(sfaa022)+品号(sfaa010) 查 sfaa_t。
+     * 目的：把对应工单 sfaadocno、来源序号 sfaa023、生产数量 sfaa012 一次性带回，前端按 sfaa023 拆行。
+     * 口径：① 不过滤工单状态（与 /queryWorkOrderBySource 默认一致）；② 不做 LISTAGG/聚合，一张工单一行；
+     *       ③ sfaa010 是品号，需求/供给数量只能取 sfaa012，禁止把品号当数量；
+     *       ④ sfaa023 用 TRIM(TO_CHAR(...)) 输出字符串，避免 NUMBER 列返回 1.0 与前端序号 '1' 对不上。
+     * 参数：ent/site/keyCount/k{i}doc,k{i}item（每批 ≤200 键，Java 绑定避免注入/隐式转换）。
+     */
+    public String listWorkOrdersForPlanImportByOrderItem(final Map<String, Object> params) {
+        int n = 0;
+        Object cnt = params.get("keyCount");
+        if (cnt instanceof Number) n = ((Number) cnt).intValue();
+        else if (cnt != null) { try { n = Integer.parseInt(String.valueOf(cnt).trim()); } catch (Exception e) { n = 0; } }
+        if (n <= 0) {
+            return "SELECT NULL AS docno, NULL AS item, NULL AS seq, NULL AS workorder, 0 AS qty FROM dual WHERE 1=0";
+        }
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (i > 0) in.append(",");
+            in.append("(#{k").append(i).append("doc},#{k").append(i).append("item})");
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT a.sfaa022 AS docno, a.sfaa010 AS item, ");
+        sb.append("TRIM(TO_CHAR(a.sfaa023)) AS seq, TRIM(a.sfaadocno) AS workorder, ");
+        sb.append("NVL(a.sfaa012, 0) AS qty ");
+        sb.append("FROM sfaa_t a WHERE a.sfaaent = TO_NUMBER(#{ent}) AND a.sfaasite = #{site} ");
+        sb.append("AND a.sfaa022 IS NOT NULL AND a.sfaa010 IS NOT NULL AND a.sfaa023 IS NOT NULL ");
+        sb.append("AND (a.sfaa022, a.sfaa010) IN (").append(in).append(") ");
+        sb.append("ORDER BY a.sfaa022, a.sfaa010, a.sfaa023, a.sfaadocno");
+        return sb.toString();
+    }
+
+    /**
      * 2026-11-27 主计划「从订单获取 / Excel 导入」批量带出 UPPH：
      * 标准工时来源改为工艺表 ecba_t.ecbaua050，条件 ecba001=品号、ecba002='01'(固定工艺编号)，
      * 按 账套+据点 过滤；同品号多行用 MAX 去重，避免主计划行被放大。
@@ -441,7 +473,7 @@ public class SfaaSqlProvider {
      */
     public String orderScheduledQty(final Map<String, Object> params) {
         StringBuilder sb = new StringBuilder();
-        sb.append("select sfahuc004, sfahuc005, sum(NVL(sfahuc003, 0)) ypgds ");
+        sb.append("select sfahuc004, sfahuc005, sum(NVL(sfahuc016, 0)) ypgds ");
         sb.append("from sfahuc_t ");
         sb.append("where sfahucent = TO_NUMBER(#{sfahucent}) ");
         sb.append("  and sfahucsite = #{sfahucsite} ");
@@ -457,13 +489,13 @@ public class SfaaSqlProvider {
 
     /**
      * 按订单行（来源单号 sfahuc004 + 来源序号 sfahuc005）聚合每个品号(sfahuc002)已排工单数量
-     *   ypgds = sum(NVL(sfahuc003, 0))，按 sfahuc002 分组
+     *   ypgds = sum(NVL(sfahuc016, 0))，按 sfahuc002 分组（2026-12-03 已排量统一取排程数量）
      * 用于 queryOrderBom：按 BOM 元件品号(bmba003) 取该品号已排工单数量，计算订单可排数量 ddkpsj
      * 过滤条件：账套(sfahucent)/据点(sfahucsite) 固定；来源单号(sfahuc004) 必填；来源序号(sfahuc005) 可选
      */
     public String orderScheduledQtyByItem(final Map<String, Object> params) {
         StringBuilder sb = new StringBuilder();
-        sb.append("select sfahuc002, sum(NVL(sfahuc003, 0)) ypgds ");
+        sb.append("select sfahuc002, sum(NVL(sfahuc016, 0)) ypgds ");
         sb.append("from sfahuc_t ");
         sb.append("where sfahucent = TO_NUMBER(#{sfahucent}) ");
         sb.append("  and sfahucsite = #{sfahucsite} ");
@@ -489,7 +521,7 @@ public class SfaaSqlProvider {
             return "select NULL as sfahuc004 from dual where 1 = 0";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("select sfahuc004, sfahuc005, sfahuc002, sum(NVL(sfahuc003, 0)) ypgds ");
+        sb.append("select sfahuc004, sfahuc005, sfahuc002, sum(NVL(sfahuc016, 0)) ypgds ");
         sb.append("from sfahuc_t ");
         sb.append("where sfahucent = TO_NUMBER(#{sfahucent}) ");
         sb.append("  and sfahucsite = #{sfahucsite} ");
@@ -600,7 +632,7 @@ public class SfaaSqlProvider {
             return "SELECT NULL AS sfahuc002, 0 AS ypgds FROM dual WHERE 1 = 0";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("SELECT sfahuc002, SUM(NVL(sfahuc003, 0)) ypgds ");
+        sb.append("SELECT sfahuc002, SUM(NVL(sfahuc016, 0)) ypgds ");
         sb.append("FROM sfahuc_t ");
         sb.append("WHERE sfahucent = TO_NUMBER(#{sfahucent}) AND sfahucsite = #{sfahucsite} ");
         sb.append("AND sfahuc004 IN (");
@@ -610,6 +642,124 @@ public class SfaaSqlProvider {
         }
         sb.append(") ");
         sb.append("GROUP BY sfahuc002");
+        return sb.toString();
+    }
+
+    // ========== 2026-12-01 P0-2 批量展开性能优化：批量查询关联工单 & 候选工单 ==========
+
+    /**
+     * 批量关联工单（2026-12-01 P0-2）：一次 SQL 按多组 (sfaa010, sfaa022, sfaa023) 批量查 sfaa_t，
+     * 返回所有匹配工单（不排除 kpsl=0、不限制开立日期、不数量一致过滤）。
+     * 与 listBySourceOrderItem 过滤口径一致，只是批量传入多组键。
+     * 参数：ent/site/keyCount/k{i}item + k{i}doc + k{i}seq (每组 3 个) + sfaastus(可选)
+     * 返回列：sfaadocno / sfaa010 / sfaa012 / kpsl / sfaa050 / sfaa068 / sfaastus / sfaa019 / sfaa020 / sfaa022 / sfaa023
+     */
+    public String listBySourceOrderItemBatch(final Map<String, Object> params) {
+        int n = 0;
+        Object cnt = params.get("keyCount");
+        if (cnt instanceof Number) n = ((Number) cnt).intValue();
+        else if (cnt != null) { try { n = Integer.parseInt(String.valueOf(cnt).trim()); } catch (Exception e) { n = 0; } }
+        if (n <= 0) return "SELECT NULL AS sfaadocno FROM dual WHERE 1=0";
+
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (i > 0) in.append(",");
+            in.append("(#{k").append(i).append("item},#{k").append(i).append("doc},TO_NUMBER(NULLIF(#{k").append(i).append("seq},'')))");
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("select x.* ");
+        sb.append("from ( ");
+        sb.append("  select a.sfaadocno, a.sfaa010, a.sfaa012, a.sfaa022, a.sfaa023, ");
+        sb.append("         NVL(M.kpsl, NVL(a.sfaa012,0) - NVL(a.sfaa050,0)) kpsl, ");
+        sb.append("         a.sfaa050, a.sfaa019, a.sfaa020, a.sfaa068, a.sfaastus ");
+        sb.append("  from sfaa_t a ");
+        sb.append("  left join ( ");
+        sb.append("    select sfahuc001, case when (sfahuc003 - 已排量) < 0 then 0 else (sfahuc003 - 已排量) end kpsl ");
+        sb.append("    from ( select sfahuc001, sfahuc003, sum(NVL(sfahuc016,0)) 已排量, count(1) from sfahuc_t ");
+        sb.append("            where sfahucent = TO_NUMBER(#{ent}) and sfahucsite = #{site} group by sfahuc001, sfahuc003 ) ");
+        sb.append("  ) M on M.sfahuc001 = a.sfaadocno ");
+        sb.append("  where a.sfaaent = TO_NUMBER(#{ent}) and a.sfaasite = #{site} ");
+        sb.append("    and (a.sfaa010, a.sfaa022, a.sfaa023) IN (").append(in).append(") ");
+
+        // 工单状态可选过滤
+        Object statusObj = params.get("sfaastus");
+        if (statusObj != null && !String.valueOf(statusObj).trim().isEmpty()) {
+            StringBuilder in2 = new StringBuilder(" and a.sfaastus IN (");
+            boolean first = true;
+            for (String t : String.valueOf(statusObj).split(",")) {
+                String s = t.trim();
+                if (!s.isEmpty() && s.matches("[A-Za-z0-9_]+")) {
+                    if (!first) in2.append(",");
+                    in2.append("'").append(s).append("'");
+                    first = false;
+                }
+            }
+            in2.append(") ");
+            sb.append(in2.toString());
+        }
+        sb.append("  order by a.sfaadocno ) x ");
+        return sb.toString();
+    }
+
+    /**
+     * 批量候选工单（2026-12-01 P0-2）：一次 SQL 按多个品号 IN 批量查询，
+     * 返回所有可排产工单（过滤口径与 listSchedulableByItem 一致：开立日期近一年、有来源单号、数量有差异、kpsl>0）。
+     * 参数：ent/site/keyCount/k{i}item + sfaastus(可选)
+     * 返回列：sfaadocno / sfaa010 / sfaa012 / kpsl / sfaa050 / sfaa068 / sfaastus / sfaa019 / sfaa020 / sfaa022 / sfaa023 / xmdd005
+     * 注：计划档推荐工单 + 库存兜底（includeNoSourceStock）逻辑不在此 SQL 中，由 Controller 单独处理。
+     */
+    public String listSchedulableByItemBatch(final Map<String, Object> params) {
+        int n = 0;
+        Object cnt = params.get("keyCount");
+        if (cnt instanceof Number) n = ((Number) cnt).intValue();
+        else if (cnt != null) { try { n = Integer.parseInt(String.valueOf(cnt).trim()); } catch (Exception e) { n = 0; } }
+        if (n <= 0) return "SELECT NULL AS sfaadocno FROM dual WHERE 1=0";
+
+        StringBuilder in = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (i > 0) in.append(",");
+            in.append("#{k").append(i).append("item}");
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("select x.* ");
+        sb.append("from ( ");
+        sb.append("  select a.sfaadocno, a.sfaa010, a.sfaa012, a.sfaa022, a.sfaa023, ");
+        sb.append("         NVL(M.kpsl, NVL(a.sfaa012,0) - NVL(a.sfaa050,0)) kpsl, ");
+        sb.append("         a.sfaa050, a.sfaa019, a.sfaa020, a.sfaa068, a.sfaastus, ");
+        sb.append("         NVL(d.xmdd005, 0) xmdd005 ");
+        sb.append("  from sfaa_t a ");
+        sb.append("  left join ( ");
+        sb.append("    select sfahuc001, case when (sfahuc003 - 已排量) < 0 then 0 else (sfahuc003 - 已排量) end kpsl ");
+        sb.append("    from ( select sfahuc001, sfahuc003, sum(NVL(sfahuc016,0)) 已排量, count(1) from sfahuc_t ");
+        sb.append("            where sfahucent = TO_NUMBER(#{ent}) and sfahucsite = #{site} group by sfahuc001, sfahuc003 ) ");
+        sb.append("  ) M on M.sfahuc001 = a.sfaadocno ");
+        sb.append("  left join xmdd_t d on d.xmddent = a.sfaaent and d.xmdddocno = a.sfaa022 and d.xmddseq = a.sfaa023 ");
+        sb.append("  where a.sfaaent = TO_NUMBER(#{ent}) and a.sfaasite = #{site} ");
+        sb.append("    and a.sfaa010 IN (").append(in).append(") ");
+        sb.append("    and (a.sfaadocdt IS NULL OR a.sfaadocdt >= ADD_MONTHS(TRUNC(SYSDATE), -12)) ");
+
+        Object statusObj = params.get("sfaastus");
+        if (statusObj != null && !String.valueOf(statusObj).trim().isEmpty()) {
+            StringBuilder in2 = new StringBuilder("    and a.sfaastus IN (");
+            boolean first = true;
+            for (String t : String.valueOf(statusObj).split(",")) {
+                String s = t.trim();
+                if (!s.isEmpty() && s.matches("[A-Za-z0-9_]+")) {
+                    if (!first) in2.append(",");
+                    in2.append("'").append(s).append("'");
+                    first = false;
+                }
+            }
+            in2.append(") ");
+            sb.append(in2.toString());
+        }
+
+        sb.append("    and (a.sfaa012 - NVL(d.xmdd005,0)) <> 0 ");
+        sb.append("    and NVL(M.kpsl, NVL(a.sfaa012,0) - NVL(a.sfaa050,0)) > 0 ");
+        sb.append("  order by a.sfaadocno ");
+        sb.append(") x ");
         return sb.toString();
     }
 }

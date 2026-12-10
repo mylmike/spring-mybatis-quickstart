@@ -15,11 +15,14 @@ public class ItemImSqlProvider {
      */
     public String queryByItem(final Map<String, Object> params) {
         return new SQL() {{
-            SELECT("imaf013");
-            FROM("imaf_t");
-            WHERE("imafent = #{ent}");
-            WHERE("imafsite = #{site}");
-            WHERE("imaf001 = #{item}");
+            // 2026-12-07：根节点「单位」列取品号主档 imaa006，复用本次补货策略查询，不额外增加 DB 往返。
+            // imaa_t 是企业级主档（无 site），只按 ent + 品号关联，与 queryBomChildren 同口径。
+            SELECT("i.imaf013 AS imaf013, a.imaa006 AS unit");
+            FROM("imaf_t i");
+            LEFT_OUTER_JOIN("imaa_t a ON a.imaaent = i.imafent AND a.imaa001 = i.imaf001");
+            WHERE("i.imafent = #{ent}");
+            WHERE("i.imafsite = #{site}");
+            WHERE("i.imaf001 = #{item}");
         }}.toString();
     }
 
@@ -31,11 +34,15 @@ public class ItemImSqlProvider {
         Object raw = params.get("items");
         java.util.List<?> items = (raw instanceof java.util.List) ? (java.util.List<?>) raw : java.util.Collections.emptyList();
         if (items.isEmpty()) {
-            return "SELECT NULL AS imaf001, NULL AS imaf013 FROM dual WHERE 1 = 0";
+            return "SELECT NULL AS imaf001, NULL AS imaf013, NULL AS unit FROM dual WHERE 1 = 0";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("SELECT imaf001, imaf013 FROM imaf_t ");
-        sb.append("WHERE imafent = #{ent} AND imafsite = #{site} AND imaf001 IN (");
+        // 2026-12-08 性能优化 F：与单行 queryByItem 保持一致带回品号主档单位 imaa006，
+        // 整单批量展开的根节点单位不再逐行查库；多返回的 unit 列对原调用方无影响。
+        sb.append("SELECT i.imaf001 AS imaf001, i.imaf013 AS imaf013, a.imaa006 AS unit ");
+        sb.append("FROM imaf_t i ");
+        sb.append("LEFT JOIN imaa_t a ON a.imaaent = i.imafent AND a.imaa001 = i.imaf001 ");
+        sb.append("WHERE i.imafent = #{ent} AND i.imafsite = #{site} AND i.imaf001 IN (");
         for (int i = 0; i < items.size(); i++) {
             if (i > 0) sb.append(",");
             sb.append("#{items[").append(i).append("]}");

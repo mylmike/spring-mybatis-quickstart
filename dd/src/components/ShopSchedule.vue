@@ -216,53 +216,48 @@
             :class-name="col.cellClass"
           >
             <template #header>
-              <span class="col-th" @contextmenu.prevent.stop="openRightColMenu($event)">
-                <span class="col-th-label">{{ col.label }}</span>
-                <el-popover placement="bottom" :width="220" trigger="click" popper-class="col-filter-pop">
+              <!-- 2026-12-01 与物料请购追踪主表一致：表头只露出右下角一个白色三角，点开后排序+值勾选 -->
+              <span class="hdr-inner" @contextmenu.prevent.stop="openRightColMenu($event)">
+                <span class="hdr-label">
+                  <!-- 保留 col-th-label 供原有列头拖拽识别，hdr-label-text/data-colkey 避免同名列串列 -->
+                  <span class="hdr-label-text col-th-label" :data-colkey="col.key">{{ col.label }}</span>
+                </span>
+                <el-popover placement="bottom" :width="250" trigger="click" popper-class="hdr-auto-pop">
                   <template #reference>
                     <span
-                      class="col-filter"
-                      :class="{ 'is-active': hasRightFilterVal(rightFilters[col.key]) }"
-                      title="筛选此列"
-                      @click.stop
-                    >
-                      <svg viewBox="0 0 1024 1024" width="12" height="12"><path fill="currentColor" d="M128 170h768L544 554v300l-64 32V554L128 170z" /></svg>
-                    </span>
+                      class="hdr-auto"
+                      :class="{ 'is-active': hasRightFilterVal(rightFilters[col.key]) || rightSortState.prop === col.key }"
+                      title="排序和筛选"
+                    >▾</span>
                   </template>
-                  <div style="display:flex;flex-direction:column;gap:8px">
-                    <div v-if="isRightNumCol(col)" style="display:flex;gap:6px">
-                      <el-select v-model="rightFilters[col.key].op" size="small" style="width:84px">
-                        <el-option label="等于 =" value="=" />
-                        <el-option label="大于 >" value=">" />
-                        <el-option label="小于 <" value="<" />
-                        <el-option label="≥" value=">=" />
-                        <el-option label="≤" value="<=" />
-                        <el-option label="≠" value="!=" />
-                      </el-select>
-                      <el-input v-model="rightFilters[col.key].val" size="small" type="number" placeholder="数值" style="width:104px" />
+                  <div class="hdr-auto-body">
+                    <div class="hdr-auto-actions">
+                      <el-button link size="small" @click="setRightSort(col.key, 'asc')">↑ 升序</el-button>
+                      <el-button link size="small" @click="setRightSort(col.key, 'desc')">↓ 降序</el-button>
+                      <el-button link size="small" @click="setRightSort(col.key, '')">取消排序</el-button>
                     </div>
-                    <el-input
-                      v-else
-                      v-model="rightFilters[col.key].val"
-                      size="small"
-                      :placeholder="'含 «' + col.label + '»'"
+                    <div class="hdr-auto-sep"></div>
+                    <div class="hdr-auto-sub">按此列值筛选（可多选）</div>
+                    <!-- 与物料请购追踪供应商列一致：多选下拉，选项为该列在当前全量数据中的去重值；filterable 便于值多时搜索 -->
+                    <el-select
+                      v-model="rightFilters[col.key].vals"
+                      multiple
+                      filterable
                       clearable
-                    />
-                    <div style="display:flex;justify-content:flex-end">
-                      <el-button size="small" text type="primary" @click="clearRightFilter(col.key)">清除本列</el-button>
+                      collapse-tags
+                      collapse-tags-tooltip
+                      size="small"
+                      style="width:100%"
+                      placeholder="选择筛选值(可多选)"
+                    >
+                      <el-option v-for="v in distinctRightValues(col.key)" :key="v" :label="v" :value="v" />
+                    </el-select>
+                    <div class="hdr-auto-foot">
+                      <el-button size="small" text type="primary" @click="setAllRightValues(col.key, distinctRightValues(col.key), true)">全选</el-button>
+                      <el-button size="small" @click="clearRightFilter(col.key)">清除筛选</el-button>
                     </div>
                   </div>
                 </el-popover>
-                <span
-                  class="col-sort"
-                  :class="{
-                    'is-active': rightSortState.prop === col.key,
-                    'is-asc': rightSortState.prop === col.key && rightSortState.order === 'asc',
-                    'is-desc': rightSortState.prop === col.key && rightSortState.order === 'desc'
-                  }"
-                  :title="rightSortTitle(col.key)"
-                  @click.stop="onRightSortClick(col.key)"
-                >{{ rightSortState.prop === col.key ? (rightSortState.order === 'asc' ? '▲' : '▼') : '↕' }}</span>
               </span>
             </template>
             <template v-if="col.tpl" #default="{ row }">
@@ -476,6 +471,25 @@ const genDocNo = () => {
   return `${y}${m}${day}001`
 }
 
+/**
+ * 本地日期转 YYYY-MM-DD：与 el-date-picker 的 value-format 保持一致。
+ * 坑点：不能用 toISOString()，它按 UTC 转换，东八区凌晨会偏移成前一天。
+ */
+const formatLocalDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+/**
+ * 2026-12-05 需求：车间计划排程单头「预计开工」默认 起=当天、止=当天+7天（与物料计划排程一致）。
+ * 口径：页面初始化时按浏览器当天动态算一次（不写死日期），仅作为查询默认值，用户仍可手动改/清空；
+ * 起止用同一个基准日期计算，避免跨零点两次取 Date 导致范围错位。
+ * 注：嵌入模式下宿主页面调用 queryRight(cond) 时会整体覆盖此默认值，不会冲突。
+ */
+const defaultPlanStartRange = (() => {
+  const start = new Date()
+  const end = new Date(start)
+  end.setDate(end.getDate() + 7)   // 自然日加 7 天，setDate 会自动处理跨月/跨年
+  return { start: formatLocalDate(start), end: formatLocalDate(end) }
+})()
+
 const form = reactive({
   orderNo: genDocNo(),
   costCenter: [],
@@ -490,9 +504,9 @@ const form = reactive({
   // 开单日期（起/止 可单独填，空则不发）
   docDateStart: '',
   docDateEnd: '',
-  // 预计开工日期（起/止）
-  planStartStart: '',
-  planStartEnd: '',
+  // 预计开工日期（起/止）：默认今天 ~ 今天+7天，仍可手动改/清空
+  planStartStart: defaultPlanStartRange.start,
+  planStartEnd: defaultPlanStartRange.end,
   // 预计完工日期（起/止）
   planEndStart: '',
   planEndEnd: '',
@@ -2257,8 +2271,7 @@ const {
   toggleFixed: toggleRightColFixed,
   setFixedSide: setRightColFixedSide,
   onHeaderResize: onRightHeaderResize,
-  onSortClick: onRightSortClick,
-  sortTitle: rightSortTitle,
+  setSort: setRightSort,
   applySort: applyRightSort,
   resetColumns: resetRightColumns
 } = useTableColumns({
@@ -2267,13 +2280,14 @@ const {
   defaultCols: rightColumnDefs
 })
 
-/** 排程表列头筛选（客户端） */
+/** 排程表列头筛选（客户端）：三角菜单内用多选下拉选择该列值，兼容单选/多选 */
 const {
   filters: rightFilters,
-  isNumCol: isRightNumCol,
   hasFilterVal: hasRightFilterVal,
   filteredRows: filteredScheduledList,
   filterCount: rightFilterCount,
+  distinctValues: distinctRightValues,
+  setAllValues: setAllRightValues,
   clearFilter: clearRightFilter,
   clearAllFilters: clearAllRightFilters
 } = useColumnFilters(scheduledList, rightCols)
@@ -2836,6 +2850,48 @@ defineExpose({
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 2026-12-01 与物料请购追踪主表一致的单三角表头：三角右下角、白色、点开排序+值勾选 */
+.hdr-inner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  cursor: move;
+  user-select: none;
+}
+.hdr-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hdr-auto {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  cursor: pointer;
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  text-shadow: 0 0 1px rgba(0, 0, 0, 0.35);
+}
+.hdr-auto:hover,
+.hdr-auto.is-active { color: #fff; font-weight: 700; }
+.hdr-auto-body { display: flex; flex-direction: column; gap: 6px; }
+.hdr-auto-actions { display: flex; align-items: center; justify-content: space-between; }
+.hdr-auto-sep { height: 1px; background: #ebeef5; margin: 2px 0; }
+.hdr-auto-sub { font-size: 12px; color: #606266; }
+.hdr-auto-checks { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; padding: 4px 2px; }
+.hdr-auto-checks .el-checkbox { height: 22px; margin-right: 0; }
+.hdr-auto-foot { display: flex; justify-content: flex-end; border-top: 1px solid #ebeef5; padding-top: 6px; }
 .col-filter {
   display: inline-flex;
   align-items: center;

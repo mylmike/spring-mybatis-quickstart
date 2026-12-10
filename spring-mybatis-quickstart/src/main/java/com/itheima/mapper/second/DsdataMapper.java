@@ -151,6 +151,19 @@ public interface DsdataMapper {
     List<Map<String, Object>> queryPsabItems(Map<String, Object> params);
 
     /**
+     * 销售预测 BOM 根节点（xmdcuc_t，列名映射为 xmdd*，2026-12-06 新增）
+     */
+    @SelectProvider(type = BomSqlProvider.class, method = "queryXmdcucItems")
+    List<Map<String, Object>> queryXmdcucItems(Map<String, Object> params);
+
+    /**
+     * 2026-12-08 销售预测后台非合并批量展开：按勾选的 (项次,品号,预计交货日) 精确取根节点。
+     * 仍然只取勾选行，不把同单号未勾选行带进来；参数 forecastKeys=[{seq,item,shipDate}]。
+     */
+    @SelectProvider(type = BomSqlProvider.class, method = "queryXmdcucItemsByKeys")
+    List<Map<String, Object>> queryXmdcucItemsByKeys(Map<String, Object> params);
+
+    /**
      * 查询指定主件的下阶 BOM 子件（取默认版本）
      */
     @SelectProvider(type = BomSqlProvider.class, method = "queryBomChildren")
@@ -433,6 +446,27 @@ public interface DsdataMapper {
     List<Map<String, Object>> queryPlanColumns();
 
     /**
+     * 销售预测新增列探测（2026-12-06）：queryPlanColumns 的 WHERE 白名单只含 SFAKUC/SFAHUC，
+     * 用它探测 XMDCUC005/XMDDUC006~009 永远返回 false（实测 xmdcuc005 已同步但左表仍查不到展开行数）。
+     * 这里单独按预测表/预算表白名单查一次，避免为探测新列改动原齐套探测口径。
+     */
+    @Select("SELECT table_name, column_name, data_type FROM all_tab_columns " +
+            "WHERE table_name IN ('XMDCUC_T','XMDDUC_T') " +
+            "AND column_name IN ('XMDCUC005','XMDDUC006','XMDDUC007','XMDDUC008','XMDDUC009'," +
+            "'XMDDUCDOCNO','XMDDUC010','XMDDUC011','XMDDUC012','XMDDUC013','XMDDUC014')")
+    List<Map<String, Object>> queryForecastColumns();
+
+    /**
+     * 2026-12-06：预算结果档是否具备「按 BOM 节点存明细」的主键。
+     * 列加好但主键仍是 (ent, seq) 时，一个项次写多行会 ORA-00001；
+     * 只读查主键列，未扩键前自动退回「每个预测行一行」老口径，不阻塞原功能。
+     */
+    @Select("SELECT b.column_name FROM user_constraints a " +
+            "JOIN user_cons_columns b ON a.constraint_name = b.constraint_name " +
+            "WHERE a.table_name = 'XMDDUC_T' AND a.constraint_type = 'P'")
+    List<Map<String, Object>> queryXmdducPkColumns();
+
+    /**
      * 自动计算齐套性：按「库存可供应量(sfakuc017) - 工单未领量(sfakuc014) >= 0」回写是否齐套(sfakuc019)。
      * workOrders 非空时只回写本次计算涉及的工单，避免整账套/据点全表更新与长时间行锁；
      * 据点列不加 TRIM（走索引），工单号加 TRIM（与 SfakucSqlProvider 的过滤口径一致，兼容 CHAR 补空格）。
@@ -464,6 +498,15 @@ public interface DsdataMapper {
                                           @Param("orderno") String orderno,
                                           @Param("orderseq") String orderseq,
                                           @Param("itemno") String itemno);
+
+    /**
+     * 自制件 / 委外件：批量按 (订单号, 订单序号, 品号) 查对应生产工单（取开单日期最新一张）。
+     * 自动计算「展开工单单身」阶段替代上千次逐 key 请求，用 ROW_NUMBER() 窗口函数一次算完。
+     * 参数（Map）：ent / site / keys(List&lt;Map&gt;，元素含 orderno/orderseq/itemno)；单批 ≤300。
+     * 返回列：sfaadocno / sfaa012 / sfaa050 / sfaa020 / orderno / orderseq / itemno
+     */
+    @SelectProvider(type = SubWorkOrderSqlProvider.class, method = "querySubWorkOrderBatch")
+    List<Map<String, Object>> querySubWorkOrderBatch(Map<String, Object> params);
 
     /**
      * 按主键查询 sfakuc_t 是否存在（物料计划排程保存时判重用）
@@ -509,6 +552,13 @@ public interface DsdataMapper {
      */
     @SelectProvider(type = RequisitionSqlProvider.class, method = "queryRequisitionByOrder")
     List<Map<String, Object>> queryRequisitionByOrder(Map<String, Object> params);
+
+    /**
+     * 批量版 queryRequisitionByOrder：按 (订单号,订单序号) 列表一次查回全部品号的请购单。
+     * 自动计算「展开工单单身」阶段替代逐订单项次请求（原几百次 HTTP）。单批建议 keys ≤ 100。
+     */
+    @SelectProvider(type = RequisitionSqlProvider.class, method = "queryRequisitionByOrderBatch")
+    List<Map<String, Object>> queryRequisitionByOrderBatch(Map<String, Object> params);
 
     /**
      * 物料计划排程右表「请购单号」：按 需求品号(pmdb004) 抓取系统对应请购单列表。
@@ -602,6 +652,48 @@ public interface DsdataMapper {
     /** 计划员成本中心维护：按业务主键删除 */
     @DeleteProvider(type = OolfucManageSqlProvider.class, method = "deleteByPk")
     int deleteOolfucByPk(Map<String, Object> params);
+
+    /** 成本中心前置日期设置：ooemuc_t 列表（成本中心编码/名称 + 前置天数 + 补货策略） */
+    @SelectProvider(type = OoemucSqlProvider.class, method = "query")
+    List<Map<String, Object>> queryOoemuc(Map<String, Object> params);
+
+    /** 成本中心前置日期设置：按业务主键(ent+site+成本中心+补货策略)统计，用于查重 */
+    @SelectProvider(type = OoemucSqlProvider.class, method = "existsByPk")
+    int countOoemucByPk(Map<String, Object> params);
+
+    /** 成本中心前置日期设置：新增配置 */
+    @InsertProvider(type = OoemucSqlProvider.class, method = "insert")
+    int insertOoemuc(Map<String, Object> params);
+
+    /** 成本中心前置日期设置：按旧业务主键修改成本中心/前置天数/补货策略 */
+    @UpdateProvider(type = OoemucSqlProvider.class, method = "update")
+    int updateOoemuc(Map<String, Object> params);
+
+    /** 成本中心前置日期设置：按业务主键删除 */
+    @DeleteProvider(type = OoemucSqlProvider.class, method = "deleteByPk")
+    int deleteOoemucByPk(Map<String, Object> params);
+
+    // ========== 系统设置 > 计划排程逻辑（ooenuc_t） ==========
+
+    /** 计划排程逻辑：ooenuc_t 列表（逻辑编号/逻辑名/节点排序/节点名称/生产周期/备注） */
+    @SelectProvider(type = OoenucSqlProvider.class, method = "query")
+    List<Map<String, Object>> queryOoenuc(Map<String, Object> params);
+
+    /** 计划排程逻辑：按业务主键(ent+site+逻辑编号+逻辑名+节点排序)统计，用于查重 */
+    @SelectProvider(type = OoenucSqlProvider.class, method = "existsByPk")
+    int countOoenucByPk(Map<String, Object> params);
+
+    /** 计划排程逻辑：新增配置 */
+    @InsertProvider(type = OoenucSqlProvider.class, method = "insert")
+    int insertOoenuc(Map<String, Object> params);
+
+    /** 计划排程逻辑：按旧业务主键修改三列主键 + 节点属性 */
+    @UpdateProvider(type = OoenucSqlProvider.class, method = "update")
+    int updateOoenuc(Map<String, Object> params);
+
+    /** 计划排程逻辑：按业务主键删除 */
+    @DeleteProvider(type = OoenucSqlProvider.class, method = "deleteByPk")
+    int deleteOoenucByPk(Map<String, Object> params);
 
     /**
      * 物料请购追踪：按条件查询请购单身及采购/收货明细（Part 一 请购物料清单）
@@ -798,5 +890,19 @@ public interface DsdataMapper {
             + "WHERE b.pmdbent = #{ent} AND b.pmdbsite = #{site} AND b.pmdbdocno = #{reqNo}")
     List<Map<String, Object>> diagMainReplica(@Param("ent") String ent, @Param("site") String site,
                                                @Param("reqNo") String reqNo, @Param("lang") String lang);
+
+    // ========== 2026-12-01 诊断：Oracle 版本 & 行比较语法兼容性 ==========
+
+    /** 查 Oracle 版本 banner */
+    @Select("SELECT banner FROM v$version WHERE ROWNUM = 1")
+    Map<String, Object> diagOracleVersion();
+
+    /** 查版本号数值 */
+    @Select("SELECT version FROM v$instance")
+    Map<String, Object> diagOracleInstanceVersion();
+
+    /** 2026-12-01 行比较语法探测：(col1, col2) IN ((v1,v2), ...) 能不能执行 */
+    @Select("SELECT CASE WHEN EXISTS (SELECT 1 FROM dual WHERE ('A','1') IN (('A','1'),('B','2'))) THEN 'OK' ELSE 'FAIL' END AS row_cmp_support FROM dual")
+    Map<String, Object> diagRowCompareSyntax();
 
 }

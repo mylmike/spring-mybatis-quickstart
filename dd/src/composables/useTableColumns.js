@@ -148,6 +148,8 @@ export function useTableColumns({ tableRef, prefix, defaultCols, defaultSort = {
     if (sortState.value.order === 'desc') return '取消排序'
     return '升序排序'
   }
+  /** 2026-12-01 Excel 式单三角菜单里的显式排序按钮：直接指定列与方向 */
+  const setSort = (key, order) => { sortState.value = { prop: key, order: order || '' } }
   /** 按当前列头排序状态返回新数组（不修改入参） */
   function applySort(rows) {
     const { prop, order } = sortState.value
@@ -330,8 +332,8 @@ export function useTableColumns({ tableRef, prefix, defaultCols, defaultSort = {
         if (e.button !== 0) return
         const th = e.target.closest('th')
         if (!th || !th.dataset.colkey) return
-        // 不干扰排序图标的点击
-        if (e.target.closest('.col-sort')) return
+        // 2026-12-01 不干扰右下角三角的点击：点到三角时只弹出排序/筛选菜单，不启动列拖拽
+        if (e.target.closest('.hdr-auto, .col-filter, .col-sort')) return
         dragCtx = { key: th.dataset.colkey, th, startX: e.clientX, startY: e.clientY, started: false }
         document.addEventListener('mousemove', onDocMouseMove)
         document.addEventListener('mouseup', onDocMouseUp)
@@ -388,6 +390,7 @@ export function useTableColumns({ tableRef, prefix, defaultCols, defaultSort = {
     onHeaderResize,
     onSortClick,
     sortTitle,
+    setSort,
     applySort,
     resetColumns,
     rebindDrag

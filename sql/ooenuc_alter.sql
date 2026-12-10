@@ -1,0 +1,23 @@
+-- =====================================================================
+-- 计划排程逻辑（ooenuc_t）表结构说明 —— 2026-12-10 已由 DBA 调整完成
+--
+-- 背景：最初表结构与字段定义截图不符；用户调整主键后，只读核对 dsdata/TOPPRD 确认：
+--       表结构已与最新字段定义（8 列，含 ent/site）完全一致，主键为五列。
+--       本文件由原"待执行 DDL 脚本"改为结构说明，保留备查；无需再执行。
+--
+-- 当前实际结构（user_tab_columns 实测）：
+--   ooenucent   NUMBER(5)      企业代码       主键第 1 列
+--   ooenucsite  VARCHAR2(10)   营运据点       主键第 2 列
+--   ooenuc001   VARCHAR2(10)   逻辑编号       主键第 3 列
+--   ooenuc002   VARCHAR2(80)   逻辑名         主键第 4 列
+--   ooenuc003   NUMBER(5)      节点排序       主键第 5 列
+--   ooenuc004   VARCHAR2(80)   节点名称
+--   ooenuc005   NUMBER(5)      生产周期
+--   ooenuc006   VARCHAR2(80)   备注
+--   注：无 ooenuc007（旧版为兼容 007 做的 NULL 占位逻辑已从代码移除）。
+--
+-- 当前主键（user_constraints 实测 OOENUC_PK，5 列）：
+--   (ooenucent, ooenucsite, ooenuc001, ooenuc002, ooenuc003)
+--
+-- 对应代码：OoenucSqlProvider.java / DsdataMapper.queryOoenuc 等 / IndexController / PlanScheduleLogic.vue
+-- =====================================================================

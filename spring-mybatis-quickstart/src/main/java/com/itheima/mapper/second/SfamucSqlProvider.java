@@ -51,7 +51,9 @@ public class SfamucSqlProvider {
             LEFT_OUTER_JOIN("ooag_t su ON su.ooagent = m.sfamucent AND su.ooag001 = h.xmdaownid");
             WHERE("m.sfamucent = TO_NUMBER(#{sfamucent})");
             WHERE("m.sfamucsite = #{sfamucsite}");
-            if (!docNo.isEmpty()) WHERE("m.sfamuc002 = #{docNo}");
+            // 2026-12-01 订单号改前缀模糊匹配（与左表查询口径一致）：输入 YLS103- 即可查出该前缀所有订单；
+            // 完整订单号仍然精确命中。下拉输入未选完整订单号时不再因精确匹配查出空表。
+            if (!docNo.isEmpty()) WHERE("m.sfamuc002 LIKE #{docNo} || '%'");
             // sfamuc005 是 NUMBER：仅纯数字时加条件，避免 TO_NUMBER('ABC') 报错
             if (isDigits(seq)) WHERE("m.sfamuc005 = TO_NUMBER(#{docSeq})");
             if (!itemNo.isEmpty()) WHERE("m.sfamuc006 = #{itemNo}");
@@ -101,7 +103,9 @@ public class SfamucSqlProvider {
             LEFT_OUTER_JOIN("ooag_t su ON su.ooagent = m.sfamucent AND su.ooag001 = h.xmdaownid");
             WHERE("m.sfamucent = TO_NUMBER(#{sfamucent})");
             WHERE("m.sfamucsite = #{sfamucsite}");
-            if (!docNo.isEmpty()) WHERE("m.sfamuc002 = #{docNo}");
+            // 2026-12-01 订单号改前缀模糊匹配（与左表查询口径一致）：输入 YLS103- 即可查出该前缀所有订单；
+            // 完整订单号仍然精确命中。下拉输入未选完整订单号时不再因精确匹配查出空表。
+            if (!docNo.isEmpty()) WHERE("m.sfamuc002 LIKE #{docNo} || '%'");
             if (isDigits(seq)) WHERE("m.sfamuc005 = TO_NUMBER(#{docSeq})");
             if (!itemNo.isEmpty()) WHERE("m.sfamuc006 = #{itemNo}");
             if (!workOrderNo.isEmpty()) WHERE("m.sfamuc008 = #{workOrderNo}");

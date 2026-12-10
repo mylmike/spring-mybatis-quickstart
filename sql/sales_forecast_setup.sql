@@ -1,0 +1,126 @@
+-- ============================================================
+-- 销售预测模块（00102）上线说明 / 前置脚本  2026-12-06 更新
+-- 页面复制自需求评审(00101)，左表来源改为预测表 xmdcuc_t；
+-- 2026-12-06 新增「导出EXCEL模板 / 导入EXCEL」，导入写入 xmdcuc_t。
+-- ============================================================
+
+-- ① 表结构（2026-12-06 复查已完成，无需再执行 DDL）：
+--    DSDATA.XMDCUC_T 现有列：
+--      XMDCUCENT(NUMBER, 必填) / XMDCUCSITE / XMDCUCSEQ(NUMBER, 必填) /
+--      XMDCUC001 品号 / XMDCUC002 预计交货日 / XMDCUC003 开单日 /
+--      XMDCUC004 预测数量 / XMDCUCDOCNO 预测单号(VARCHAR2(20), 必填)
+--    主键 XMDCUC_PK（2026-12-07 最终）= (XMDCUCENT, XMDCUCSITE, XMDCUCSEQ, XMDCUC002 预计交货日, XMDCUCDOCNO 单号)。
+--    坑点：同项次不同交货日是不同行（导入去重/删除/回写/勾选键都带预计交货日）；
+--    单号改为 YL + yyyyMMdd(当前日期) + 3 位流水，每次导入取当日最大流水 +1，不同批次互不覆盖。
+--    历史脚本（现已不需要执行，留档）：
+--      ALTER TABLE DSDATA.XMDCUC_T ADD (XMDCUC004 NUMBER(16, 4));
+--      ALTER TABLE DSDATA.XMDCUC_T ADD (XMDCUCDOCNO VARCHAR2(20));
+--      ALTER TABLE DSDATA.XMDCUC_T ADD CONSTRAINT XMDCUC_PK
+--        PRIMARY KEY (XMDCUCENT, XMDCUCSEQ, XMDCUCDOCNO);
+
+-- ② 导入写权限：应用连接用户 DSDATA 需要对 DSDATA.XMDCUC_T 有 SELECT/INSERT/DELETE。
+--    若仅授予 SELECT，导入接口 /importForecastExcel 会报 ORA-01031。
+--    由 DBA 授予（示例，按需执行）：
+-- GRANT SELECT, INSERT, DELETE ON DSDATA.XMDCUC_T TO DSDATA;
+
+-- ②-1 预算结果档 xmdduc_t（2026-12-06 新增，销售预测「计算」后落库）：
+--     2026-12-06 用户已在 T100 字段设计器补齐，DSDATA 只读实测已同步全部列：
+--     XMDDUC006 DATE 计算后的需求日期 / 007 DATE 开工日期 / 008 DATE 完工日期 /
+--     009 VARCHAR2(40) 最上层品号 / XMDDUCDOCNO VARCHAR2(20) 单号 /
+--     010 NUMBER(5,0) 计算序号 / 011 VARCHAR2(40) 上阶品号 / 012 VARCHAR2(40) 本阶品号 /
+--     013 NUMBER(20,6) 固定前置时间 / 014 NUMBER(20,6) 净需求量。
+-- 2026-12-07 完全停用 sfaluc_t：xmdduc_t 新增 015/016/crtdt/crtid 对应 sfaluc_t 全字段：
+--   sfalucent→xmdducent / sfalucsite→xmdducsite / sfalucdocno→xmdducdocno /
+--   sfalucseq→xmdduc010 / sfaluc001→xmdduc011 / sfaluc002→xmdduc012 /
+--   sfaluc004(订单号/预测单号)→xmdduc015 / sfaluc005(订单序号/预测项次)→xmdduc016 /
+--   sfaluc006→xmdduc006 / sfaluc012→xmdduc007 / sfaluc013→xmdduc008 /
+--   sfaluc016(净需求)→xmdduc014 / sfaluccrtdt→xmdduccrtdt / sfaluccrtid→xmdduccrtid。
+-- 015/016/crtdt/crtid 未同步时明细模式不启用（计算会继续写 sfaluc_t），避免丢结果。
+-- ALTER TABLE DSDATA.XMDDUC_T ADD (XMDDUC006 DATE, XMDDUC007 DATE, XMDDUC008 DATE, XMDDUC009 VARCHAR2(40),
+--     XMDDUCDOCNO VARCHAR2(20), XMDDUC010 NUMBER(5,0), XMDDUC011 VARCHAR2(40), XMDDUC012 VARCHAR2(40),
+--     XMDDUC013 NUMBER(20,6), XMDDUC014 NUMBER(20,6));
+-- COMMENT ON COLUMN DSDATA.XMDDUC_T.XMDDUC010 IS '计算序号（一行一个BOM节点，根节点为1）';
+-- COMMENT ON COLUMN DSDATA.XMDDUC_T.XMDDUC011 IS '上阶品号';
+-- COMMENT ON COLUMN DSDATA.XMDDUC_T.XMDDUC012 IS '本阶品号';
+-- COMMENT ON COLUMN DSDATA.XMDDUC_T.XMDDUC013 IS '固定前置时间';
+-- COMMENT ON COLUMN DSDATA.XMDDUC_T.XMDDUC014 IS '净需求量';
+-- GRANT SELECT, INSERT, DELETE ON DSDATA.XMDDUC_T TO DSDATA;
+-- 【必须】2026-12-07 用户再次调整主键，最终 9 列（去掉 XMDDUCDOCNO）：
+--   XMDDUC_PK=(XMDDUCENT, XMDDUCSITE, XMDDUCSEQ, XMDDUC001, XMDDUC003, XMDDUC004,
+--              XMDDUC010, XMDDUC011, XMDDUC012)。
+-- 否则一个项次写多行会 ORA-00001。代码只读探测主键是否含 010（计算序号）即可进明细模式
+--（docno 不再进主键、只作为写入列供查询区分；删除按 ent+site+seq，同项次只保留最新计算结果）；
+-- 未把 010 放进主键时自动退回老口径：
+-- ALTER TABLE DSDATA.XMDDUC_T DROP CONSTRAINT XMDDUC_PK;
+-- ALTER TABLE DSDATA.XMDDUC_T ADD CONSTRAINT XMDDUC_PK
+--     PRIMARY KEY (XMDDUCENT, XMDDUCSITE, XMDDUCSEQ, XMDDUC001, XMDDUC003, XMDDUC004,
+--                 XMDDUC010, XMDDUC011, XMDDUC012);
+-- 口径：009 = BOM 最上层料号 = 预测表对应料号 xmdcuc001（根节点 订单品号/bmba003）。
+-- 明细模式：xmdduc_t 一行 = 一个 BOM 计算节点；
+--   001 = BOM行品号(本阶 sfaluc002)，002 = 订单需求量(BOM节点「订单需求用量」，扣库存前)，
+--   003 = 预计交货日，004 = 主件品号，005 = 成本中心，009 = 最上层品号，
+--   006~008 = 本节点需求/开工/完工日期，010~014 = 计算序号/上阶品号/本阶品号/前置时间/净需求量(sfaluc016)；
+--   002 与 014 不同：014=订单需求-预计结存后的净需求，002 是扣库存前的订单需求。
+-- 右表/已计算标记优先读 xmdduc_t，xmdduc_t 明细为空时回退 sfaluc_t（历史结果）；
+-- 主键未扩键时保持「每个预测行一行」老口径，功能不中断。
+
+-- ②-2 预测表计算后展开行数（2026-12-06 最终口径）：
+--     XMDCUC005 是 NUMBER(5,0)，已实测 DSDATA 同步；早期脚本按 VARCHAR2(40) 主件品号建列是错误口径，
+--     继续写料号字符串会 ORA-01722。该列只由「计算」回写本预测行实际展开的 sfaluc_t 行数，
+--     左表最后一列「展开行数」直接读它；Excel 导入不再写该列。
+-- ALTER TABLE DSDATA.XMDCUC_T ADD (XMDCUC005 NUMBER(5,0));
+-- ALTER TABLE DS.XMDCUC_T ADD (XMDCUC005 NUMBER(5,0));
+-- ALTER TABLE DSDEMO.XMDCUC_T ADD (XMDCUC005 NUMBER(5,0));
+-- COMMENT ON COLUMN DSDATA.XMDCUC_T.XMDCUC005 IS '计算后展开行数';
+-- 采购件成本中心用的「主件品号(上阶品号)」改为计算请求级 parentItem 透传，不落 xmdcuc_t：
+--   计算写 xmdduc_t 时 xmdduc004=该主件品号；若预测品号为采购件(imaf013='1')，
+--   xmdduc005 成本中心取该主件品号的 imae035，自制/委外仍取自身 imae035。
+-- XMDCUC005 未同步的代码分支：查询/回写都跳过该列，功能不受影响。
+
+-- ③ 单号口径（2026-12-07 改）：导入时生成 'YL' + 当前日期(yyyyMMdd) + 3 位流水（如 YL20261207001），
+--    每次导入取当日最大流水 +1（queryMaxForecastDocNo），单号已加入主键；开单日期仍写 xmdcuc003。
+--    重复导入按主键 (账套, 据点, 项次, 预计交货日, 单号) 先删后插；不同批次/不同交货日互不覆盖。
+
+-- ④ 菜单 gzweuc_t 中「销售预测」(00102，父 001 计划编程) 已存在，无需插入。
+--    gzypuc_t 目前无 00102 授权行（tiptop 超级账号绕过授权，不受影响）。
+--    普通账号需配：查询=可见/导出模板；编辑=可导入（permission.js 中编辑涵盖写操作）。
+-- INSERT INTO DSDATA.GZYPUC_T (GZYPUCLD, GZYPUC001, GZYPUCENT, GZYPUC002, GZYPUC003)
+-- VALUES ('NBYL', '工号', 60, '00102', 'all');
+
+-- ⑤ 2026-12-07 后台计算性能优化：索引建议（需 DBA 按真实库表名/列名核对后执行，未在代码里直连建索引）
+-- 背景：合并模式改为按单号整单展开一次，仍会按单号删/查 xmdduc_t、按单号批量取 xmdcuc_t，
+--       psoz_t 预计结存与 BOM 递归查询是剩余主要 IO。以下 DDL 只建索引，不改数据。
+-- 实测：新增的按项次批量删 xmdduc_t 走 XMDDUC_PK(INLIST ITERATOR + INDEX RANGE SCAN)，
+--       批量回写 xmdcuc005 走 XMDCUC_PK，批量属性查询 imaf_t 走 IMAF_PK；这几条无需新建索引。
+-- 1) 【必须】合并模式整单删除/查询 xmdduc_t：当前主键不含 docno，按 docno 过滤会全表扫描。
+--    2026-12-07 只读实测：queryXmdducByDocNo / queryCalculatedForecastOrders 的 EXPLAIN 均对 XMDDUC_T 走 TABLE ACCESS FULL。
+--    合并明细改为单份存储后，右表按单号读取强依赖此索引，不建会显著变慢。
+-- CREATE INDEX DSDATA.IDX_XMDDUC_DOCNO ON DSDATA.XMDDUC_T
+--     (XMDDUCENT, XMDDUCSITE, XMDDUCDOCNO, XMDDUCSEQ, XMDDUC010) ONLINE;
+-- 2) 整单展开按单号批量取预测根节点（同单号多项次/多交货日）。
+-- CREATE INDEX DSDATA.IDX_XMDCUC_DOCNO ON DSDATA.XMDCUC_T
+--     (XMDCUCENT, XMDCUCSITE, XMDCUCDOCNO, XMDCUCSEQ, XMDCUC002, XMDCUC001) ONLINE;
+-- 3) 预计结存：每次计算按 最近计划号 + 料号 汇总 psoz036，覆盖索引避免回表。
+-- CREATE INDEX DSDATA.IDX_PSOZ_STOCK ON DSDATA.PSOZ_T
+--     (PSOZENT, PSOZSITE, PSOZ001, PSOZ002, PSOZ038, PSOZ036) ONLINE;
+-- 4) BOM 递归子件查询（bmaa_t/bmba_t 关联 + MIN(bmaa002) 取生效版本），请 DBA 先看执行计划再决定是否建。
+-- CREATE INDEX DSDATA.IDX_BMBA_BOM ON DSDATA.BMBA_T
+--     (BMBAENT, BMBASITE, BMBA001, BMBA002, BMBA003, BMBA006) ONLINE;
+-- CREATE INDEX DSDATA.IDX_BMAA_BOM ON DSDATA.BMAA_T
+--     (BMAAENT, BMAASITE, BMAA001, BMAA002) ONLINE;
+-- 5) 批量属性预取仍用 TRIM(CHAR列) 比较（ERP 定长补空格口径），普通索引可能失效；先确认执行计划，必要时建函数索引。
+-- CREATE INDEX DSDATA.IDX_IMAF_TRIM_ITEM ON DSDATA.IMAF_T
+--     (IMAFENT, IMAFSITE, TRIM(IMAF001)) ONLINE;
+-- CREATE INDEX DSDATA.IDX_IMAE_TRIM_ITEM ON DSDATA.IMAE_T
+--     (IMAEENT, IMAESITE, TRIM(IMAE001)) ONLINE;
+
+-- ⑥ 2026-12-08 非合并后台计算「整单批量展开」依赖的索引（与 ⑤ 重叠，按执行计划确认即可）：
+-- 背景：不勾「相同出货日期合并相同品号」时也改为按预测单号一次展开、保留逐行明细，
+--       于是 queryXmdcucItems / deleteXmdducBySeqs / queryXmdducByOrder 全部按 docno 收窄。
+-- 【必须】⑤-1 的 IDX_XMDDUC_DOCNO 和 ⑤-2 的 IDX_XMDCUC_DOCNO 必须已建，否则仍会全表扫描。
+-- 若 EXPLAIN 显示 queryXmdcucItems 仍未走 IDX_XMDCUC_DOCNO，可由 DBA 评估按「交货日+项次」顺序的覆盖索引：
+-- CREATE INDEX DSDATA.IDX_XMDCUC_DOC_DATE ON DSDATA.XMDCUC_T
+--     (XMDCUCENT, XMDCUCSITE, XMDCUCDOCNO, XMDCUC002, XMDCUCSEQ, XMDCUC001) ONLINE;
+-- 验证（DBA 环境执行）：EXPLAIN PLAN FOR 后查 PLAN_TABLE，确认 KEY 为 IDX_XMDCUC_DOCNO / IDX_XMDDUC_DOCNO，
+-- 不再是 TABLE ACCESS FULL；代码侧用后台日志 [queryOrderBom][TIMING] 的 xmddMs / stockMs 对比前后。
+COMMIT;

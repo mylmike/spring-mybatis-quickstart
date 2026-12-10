@@ -56,6 +56,16 @@ public interface SfaaMapper {
     @SelectProvider(type = SfaaSqlProvider.class, method = "aggWorkOrderBySourceItems")
     List<Map<String, Object>> aggWorkOrderBySourceItems(Map<String, Object> params);
 
+    /**
+     * 2026-12-03 主计划 Excel 导入自动适配工单：只按 来源单号(sfaa022)+品号(sfaa010) 查 sfaa_t，
+     * 返回每张工单的 sfaadocno/sfaa023/sfaa012，供前端回填工单号/订单序号并按需拆行。
+     * 与 aggWorkOrderBySourceItems 的区别：这里【不要求 sfaa023 已知】，且【不聚合】，一张工单一行。
+     * 参数：ent/site/keyCount/k{i}doc,k{i}item（每批 ≤200 键）；返回 docno/item/seq/workorder/qty。
+     * 坑点：sfaa010 是品号不是数量，数量一律取 sfaa012（工单生产数量）。
+     */
+    @SelectProvider(type = SfaaSqlProvider.class, method = "listWorkOrdersForPlanImportByOrderItem")
+    List<Map<String, Object>> listWorkOrdersForPlanImportByOrderItem(Map<String, Object> params);
+
     /** 2026-11-27 主计划 UPPH：按品号批量从 ecba_t.ecbaua050(ecba002='01') 算 ROUND(3600/ecbaua050, 2) */
     @SelectProvider(type = SfaaSqlProvider.class, method = "queryEcbaUpphByItems")
     List<Map<String, Object>> queryEcbaUpphByItems(Map<String, Object> params);
@@ -120,6 +130,13 @@ public interface SfaaMapper {
     List<Map<String, Object>> queryMrpStockByItems(Map<String, Object> params);
 
     /**
+     * 2026-12-03 可供应库存：SUM(inag008) 扣除同品号且开工日期早于右表预计开工日的 sfakuc016 合计。
+     * 参数：ent、site、pairs:[{itemno,planStart}]、item0/date0...；返回 itemno / planStart / availqty。
+     */
+    @SelectProvider(type = PlanSqlProvider.class, method = "queryAvailableStockByItems")
+    List<Map<String, Object>> queryAvailableStockByItems(Map<String, Object> params);
+
+    /**
      * 「按订单批次管控」物料的品名关键字（imaduc_t.imaduc001：不干胶/外箱/外盖/彩盒等）。
      * 仅账套(ent)+据点(site)下生效；只读，不加 FOR UPDATE。
      * 参数（Map）：ent、site；返回：List<Map>，列 imaduc001。
@@ -151,7 +168,7 @@ public interface SfaaMapper {
 
     /**
      * 按订单行（来源单号 sfahuc004 + 来源序号 sfahuc005）聚合每个品号(sfahuc002)已排工单数量
-     *   ypgds = sum(NVL(sfahuc003, 0))，按 sfahuc002 分组
+     *   ypgds = sum(NVL(sfahuc016, 0))，按 sfahuc002 分组（2026-12-03 已排量统一取排程数量）
      * 用于 queryOrderBom：按 BOM 元件品号(bmba003) 取该品号已排工单数量，计算订单可排数量 ddkpsj
      * 参数（Map 传入）：
      *   sfahucent   账套，默认 60
@@ -210,5 +227,23 @@ public interface SfaaMapper {
      */
     @UpdateProvider(type = SfaaSqlProvider.class, method = "releaseSfaaIfApproved")
     int releaseSfaaIfApproved(Map<String, Object> params);
+
+    // ========== 2026-12-01 P0-2 批量展开性能优化 ==========
+
+    /**
+     * 批量关联工单（2026-12-01 P0-2）：一次 SQL 按多组 (sfaa010, sfaa022, sfaa023) 批量查 sfaa_t。
+     * 参数：ent/site/keyCount/k{i}item + k{i}doc + k{i}seq (每组 3 个) + sfaastus(可选)
+     * 返回列同 listBySourceOrderItem。
+     */
+    @SelectProvider(type = SfaaSqlProvider.class, method = "listBySourceOrderItemBatch")
+    List<Map<String, Object>> listBySourceOrderItemBatch(Map<String, Object> params);
+
+    /**
+     * 批量候选工单（2026-12-01 P0-2）：一次 SQL 按多个品号 IN 批量查 sfaa_t。
+     * 参数：ent/site/keyCount/k{i}item + sfaastus(可选)
+     * 返回列同 listSchedulableByItem（不含推荐工单/库存兜底，由 Controller 补）。
+     */
+    @SelectProvider(type = SfaaSqlProvider.class, method = "listSchedulableByItemBatch")
+    List<Map<String, Object>> listSchedulableByItemBatch(Map<String, Object> params);
 
 }

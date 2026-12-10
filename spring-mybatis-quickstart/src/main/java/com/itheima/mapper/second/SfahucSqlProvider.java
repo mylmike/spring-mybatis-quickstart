@@ -122,9 +122,9 @@ public class SfahucSqlProvider {
             conds.add("o.ooefl003 LIKE #{costCenterName}");
         }
         // 工单主表 sfaa_t（LEFT JOIN 的 a 表）的日期/状态过滤。
-        // 工单号='库存' 是「库存供应」伪工单，sfaa_t 里没有对应主档，LEFT JOIN 后 a.* 全为 NULL，
-        // 若把下面这些 a.* 条件直接 AND 进 WHERE，这类行会被全部过滤掉（右表查不出来）。
-        // 故先收集成一组，最后以「库存行放行 OR 满足全部工单主档条件」整体拼入 WHERE；
+        // 工单号='库存'/'可供应库存' 都是「库存供应」伪工单，sfaa_t 里没有对应主档，LEFT JOIN 后 a.* 全为 NULL，
+        // 若把下面这些 a.* 条件直接 AND 进 WHERE，这类行会被全部过滤掉（左表查不出来，自然也点不到）。
+        // 故先收集成一组，最后以「库存类伪工单放行 OR 满足全部工单主档条件」整体拼入 WHERE；
         // 主表自身的条件（账套/据点/单号/订单/成本中心）仍逐条 AND，对库存行照常生效。
         List<String> sfaaConds = new ArrayList<>();
         if (hasText(params.get("sfaadocdt_start"))) {
@@ -160,9 +160,9 @@ public class SfahucSqlProvider {
             sfaaConds.add(statusIn);
         }
         if (!sfaaConds.isEmpty()) {
-            // TRIM 是因 ERP 单据列多为 CHAR，存值可能带尾空格；该分支仅对库存伪工单放行，
+            // TRIM 是因 ERP 单据列多为 CHAR，存值可能带尾空格；该分支仅对库存类伪工单放行，
             // 固定条件 h.sfahucent / h.sfahucsite 仍可走 sfahuc_t 主键索引前缀
-            conds.add("(TRIM(h.sfahuc001) = '库存' OR (" + String.join(" AND ", sfaaConds) + "))");
+            conds.add("(TRIM(h.sfahuc001) IN ('库存', '可供应库存') OR (" + String.join(" AND ", sfaaConds) + "))");
         }
         return conds;
     }
@@ -293,14 +293,26 @@ public class SfahucSqlProvider {
             if (hasVal(h.getSfahuc023())) {
                 SET("sfahuc023=#{sfahuc023}");
             }
-            // 2026-11-26 上级工单号：BOM 展开后直接上阶工单号，与需求日期(sfahuc022)同源一并写入；
-            // 仅本次请求有值才更新（留空=不改动原值）。
+            // 上级工单号：2026-12-04 起为「直接上阶」完整工单号串（多张空格分隔），与需求日期解耦；
+            // 仅本次请求有值才更新（留空=不改动原值），长度由前端/保存接口按 200 兜底截断。
             if (hasVal(h.getSfahuc025())) {
                 SET("sfahuc025=#{sfahuc025}");
+            }
+            // 上阶品号：2026-12-09 新列，与上级工单号一起回填；仅有值才更新
+            if (hasVal(h.getSfahuc029())) {
+                SET("sfahuc029=#{sfahuc029}");
             }
             // 2026-11-26 BOM层级：加入右表时从左侧 BOM 树的 level 带入；仅有值才更新（NUMBER 列）
             if (hasVal(h.getSfahuc026())) {
                 SET("sfahuc026=TO_NUMBER(NULLIF(#{sfahuc026},''))");
+            }
+            // 2026-12-01 计划日期：取自主计划档 sfamuc013；仅有值才更新（DATE 列，YYYY-MM-DD）
+            if (hasVal(h.getSfahuc027())) {
+                SET("sfahuc027=TO_DATE(SUBSTR(NULLIF(#{sfahuc027},''),1,10),'YYYY-MM-DD')");
+            }
+            // 2026-12-04 需求数量：工单展开逐阶算出的可排数量，仅供右表展示核对；仅有值才更新（NUMBER 列）
+            if (hasVal(h.getSfahuc028())) {
+                SET("sfahuc028=TO_NUMBER(NULLIF(#{sfahuc028},''))");
             }
             // 状态码：仅前端传入非空才更新，未传则保持原行不变
             if (h.getSfahucstus() != null) {
@@ -436,6 +448,49 @@ public class SfahucSqlProvider {
         sb.append(") ");
         sb.append("GROUP BY j.sfajuc001, j.sfajuc004, TRUNC(j.sfajuc007) ");
         sb.append("ORDER BY j.sfajuc001, j.sfajuc004, TRUNC(j.sfajuc007)");
+        return sb.toString();
+    }
+
+    /**
+     * 2026-12-03 重排前清理用：查询同一「订单号+序号+品号」下由自动匹配或占位产生的排程明细。
+     * 命中条件：sfahuc023='Y'（自动匹配）或 工单号='无法配到工单'/'上阶已领料'（占位）；已审核行不删，沿用 /deleteSfahuc 规则。
+     * 2026-12-09：补上「上阶已领料」——它是系统按 ddkpsj<0 生成的占位行（sfahuc023 为空），
+     * 旧口径漏删会让存量占位行一直留在右表，用户重排后误以为又新生成了一行。
+     * 参数：sfahucent / sfahucsite / orders:[{no,seq,item}]；返回主键与删除接口所需字段。
+     */
+    public String listAutoScheduleRowsByOrders(final Map<String, Object> params) {
+        Object raw = params.get("orders");
+        java.util.List<?> orders = (raw instanceof java.util.List) ? (java.util.List<?>) raw : java.util.Collections.emptyList();
+        if (orders.isEmpty()) {
+            return "SELECT NULL AS sfahuc001 FROM dual WHERE 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT sfahuc001, sfahuc002, sfahuc004, sfahuc005, sfahuc008 ");
+        sb.append("FROM sfahuc_t ");
+        sb.append("WHERE sfahucent = TO_NUMBER(#{sfahucent}) AND sfahucsite = #{sfahucsite} ");
+        sb.append("AND (TRIM(sfahuc023) = 'Y' OR TRIM(sfahuc001) IN ('无法配到工单', '上阶已领料')) ");
+        sb.append("AND NVL(TRIM(sfahucstus), '') <> 'Y' ");
+        sb.append("AND (");
+        for (int i = 0; i < orders.size(); i++) {
+            if (i > 0) sb.append(" OR ");
+            Object po = orders.get(i);
+            String pno = "";
+            String pseq = "";
+            String pitem = "";
+            if (po instanceof java.util.Map) {
+                java.util.Map<?, ?> m = (java.util.Map<?, ?>) po;
+                pno = m.get("no") == null ? "" : String.valueOf(m.get("no")).trim();
+                pseq = m.get("seq") == null ? "" : String.valueOf(m.get("seq")).trim();
+                pitem = m.get("item") == null ? "" : String.valueOf(m.get("item")).trim();
+            }
+            sb.append("(sfahuc004 = #{orders[").append(i).append("].no} AND sfahuc002 = #{orders[").append(i).append("].item} AND ");
+            if (pseq.isEmpty()) {
+                sb.append("sfahuc005 IS NULL)");
+            } else {
+                sb.append("sfahuc005 = TO_NUMBER(NULLIF(#{orders[").append(i).append("].seq},'')))");
+            }
+        }
+        sb.append(") ");
         return sb.toString();
     }
 

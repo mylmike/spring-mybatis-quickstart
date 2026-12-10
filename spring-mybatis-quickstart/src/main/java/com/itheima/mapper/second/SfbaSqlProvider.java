@@ -69,10 +69,10 @@ public class SfbaSqlProvider {
     public String queryWorkOrderUnissuedBatch(final Map<String, Object> params) {
         final List<Object> workOrders = (List<Object>) params.get("workOrders");
         StringBuilder sql = new StringBuilder();
-        sql.append("SELECT s.sfaadocno AS sfaadocno, s.sfba006 AS sfba006, s.sfbaseq AS sfbaseq, ");
-        sql.append("s.sfba013 AS sfba013, s.sfba016 AS sfba016, a.sfaa012 AS sfaa012, f.imaf013 AS imaf013 ");
+        sql.append("SELECT s.sfbadocno AS sfaadocno, s.sfba006 AS sfba006, s.sfbaseq AS sfbaseq, ");
+        sql.append("s.sfba013 AS sfba013, s.sfba016 AS sfba016, a.sfaa012 AS sfaa012, a.sfaa050 AS sfaa050, f.imaf013 AS imaf013 ");
         sql.append("FROM sfba_t s ");
-        sql.append("LEFT JOIN sfaa_t a ON a.sfaaent = s.sfbaent AND a.sfaasite = s.sfbasite AND a.sfaadocno = s.sfaadocno ");
+        sql.append("LEFT JOIN sfaa_t a ON a.sfaaent = s.sfbaent AND a.sfaasite = s.sfbasite AND a.sfaadocno = s.sfbadocno ");
         sql.append("LEFT JOIN imaf_t f ON f.imafent = s.sfbaent AND f.imafsite = s.sfbasite AND f.imaf001 = s.sfba006 ");
         sql.append("WHERE s.sfbaent = #{ent} AND TRIM(s.sfbasite) = TRIM(#{site}) ");
         if (workOrders == null || workOrders.isEmpty()) {
@@ -85,7 +85,7 @@ public class SfbaSqlProvider {
                 if (i > 0) {
                     sql.append(" OR ");
                 }
-                sql.append("s.sfaadocno IN (");
+                sql.append("s.sfbadocno IN (");
                 for (int j = i; j < to; j++) {
                     if (j > i) {
                         sql.append(",");
@@ -109,7 +109,7 @@ public class SfbaSqlProvider {
     public String queryWorkOrdersBatch(final Map<String, Object> params) {
         final List<Object> workOrders = (List<Object>) params.get("workOrders");
         StringBuilder sql = new StringBuilder();
-        sql.append("SELECT s.sfbaent AS sfbaent, s.sfbasite AS sfaasite, s.sfaadocno AS sfaadocno, ");
+        sql.append("SELECT s.sfbaent AS sfbaent, s.sfbasite AS sfaasite, s.sfbadocno AS sfaadocno, ");
         sql.append("a.sfaastus AS sfaastus, a.sfaa010 AS sfaa010, a.sfaa012 AS sfaa012, a.sfaa068 AS sfaa068, ");
         sql.append("a.sfaadocdt AS sfaadocdt, a.sfaa019 AS sfaa019, a.sfaa020 AS sfaa020, a.sfaa022 AS sfaa022, ");
         sql.append("a.sfaa023 AS sfaa023, a.sfaa050 AS sfaa050, a.sfaa047 AS sfaa047, ");
@@ -117,7 +117,7 @@ public class SfbaSqlProvider {
         sql.append("s.sfba013 AS sfba013, s.sfba016 AS sfba016, s.sfba017 AS sfba017, s.sfba025 AS sfba025, ");
         sql.append("s.sfba009 AS sfba009, s.sfba028 AS sfba028, f.imaf013 AS imaf013 ");
         sql.append("FROM sfba_t s ");
-        sql.append("LEFT JOIN sfaa_t a ON a.sfaaent = s.sfbaent AND a.sfaasite = s.sfbasite AND a.sfaadocno = s.sfaadocno ");
+        sql.append("LEFT JOIN sfaa_t a ON a.sfaaent = s.sfbaent AND a.sfaasite = s.sfbasite AND a.sfaadocno = s.sfbadocno ");
         sql.append("LEFT JOIN imaf_t f ON f.imafent = s.sfbaent AND f.imafsite = s.sfbasite AND f.imaf001 = s.sfba006 ");
         sql.append("WHERE s.sfbaent = #{ent} AND TRIM(s.sfbasite) = TRIM(#{site}) ");
         if (workOrders == null || workOrders.isEmpty()) {
@@ -130,7 +130,7 @@ public class SfbaSqlProvider {
                 if (i > 0) {
                     sql.append(" OR ");
                 }
-                sql.append("s.sfaadocno IN (");
+                sql.append("s.sfbadocno IN (");
                 for (int j = i; j < to; j++) {
                     if (j > i) {
                         sql.append(",");
@@ -141,7 +141,7 @@ public class SfbaSqlProvider {
             }
             sql.append(")");
         }
-        sql.append(" ORDER BY a.sfaadocdt DESC, s.sfaadocno, s.sfbaseq");
+        sql.append(" ORDER BY a.sfaadocdt DESC, s.sfbadocno, s.sfbaseq");
         return sql.toString();
     }
 

@@ -311,54 +311,49 @@
               :class-name="col.cellClass"
             >
               <template #header>
-                <span class="col-th" @contextmenu.prevent.stop="openRightColMenu($event)">
-                  <span class="col-th-label">{{ col.label }}</span>
-                  <el-popover placement="bottom" :width="220" trigger="click" popper-class="col-filter-pop">
+                <!-- 2026-12-01 与物料请购追踪主表一致：表头只露出右下角一个白色三角，点开后排序+值勾选 -->
+                <span class="hdr-inner" @contextmenu.prevent.stop="openRightColMenu($event)">
+                  <span class="hdr-label">
+                    <!-- 保留 col-th-label 供原有列头拖拽识别，hdr-label-text/data-colkey 避免同名列串列 -->
+                    <span class="hdr-label-text col-th-label" :data-colkey="col.key">{{ col.label }}</span>
+                  </span>
+                  <el-popover placement="bottom" :width="250" trigger="click" popper-class="hdr-auto-pop">
                     <template #reference>
                       <span
-                        class="col-filter"
-                        :class="{ 'is-active': hasRightFilterVal(rightFilters[col.key]) }"
-                        title="筛选此列"
-                        @click.stop
-                      >
-                        <svg viewBox="0 0 1024 1024" width="12" height="12"><path fill="currentColor" d="M128 170h768L544 554v300l-64 32V554L128 170z" /></svg>
-                      </span>
+                        class="hdr-auto"
+                        :class="{ 'is-active': hasRightFilterVal(rightFilters[col.key]) || rightSortState.prop === col.key }"
+                        title="排序和筛选"
+                      >▾</span>
                     </template>
-                    <div style="display:flex;flex-direction:column;gap:8px">
-                      <div v-if="isRightNumCol(col)" style="display:flex;gap:6px">
-                        <el-select v-model="rightFilters[col.key].op" size="small" style="width:84px">
-                          <el-option label="等于 =" value="=" />
-                          <el-option label="大于 >" value=">" />
-                          <el-option label="小于 <" value="<" />
-                          <el-option label="≥" value=">=" />
-                          <el-option label="≤" value="<=" />
-                          <el-option label="≠" value="!=" />
-                        </el-select>
-                        <el-input v-model="rightFilters[col.key].val" size="small" type="number" placeholder="数值" style="width:104px" />
+                    <div class="hdr-auto-body">
+                      <div class="hdr-auto-actions">
+                        <!-- col.sortable === false 的列仍可筛选，只是禁用排序按钮 -->
+                        <el-button link size="small" :disabled="col.sortable === false" @click="setRightSort(col.key, 'asc')">↑ 升序</el-button>
+                        <el-button link size="small" :disabled="col.sortable === false" @click="setRightSort(col.key, 'desc')">↓ 降序</el-button>
+                        <el-button link size="small" :disabled="col.sortable === false" @click="setRightSort(col.key, '')">取消排序</el-button>
                       </div>
-                      <el-input
-                        v-else
-                        v-model="rightFilters[col.key].val"
-                        size="small"
-                        :placeholder="'含 «' + col.label + '»'"
+                      <div class="hdr-auto-sep"></div>
+                      <div class="hdr-auto-sub">按此列值筛选（可多选）</div>
+                      <!-- 与物料请购追踪供应商列一致：多选下拉，选项为该列在当前全量数据中的去重值；filterable 便于值多时搜索 -->
+                      <el-select
+                        v-model="rightFilters[col.key].vals"
+                        multiple
+                        filterable
                         clearable
-                      />
-                      <div style="display:flex;justify-content:flex-end">
-                        <el-button size="small" text type="primary" @click="clearRightFilter(col.key)">清除本列</el-button>
+                        collapse-tags
+                        collapse-tags-tooltip
+                        size="small"
+                        style="width:100%"
+                        placeholder="选择筛选值(可多选)"
+                      >
+                        <el-option v-for="v in distinctRightValues(col.key)" :key="v" :label="v" :value="v" />
+                      </el-select>
+                      <div class="hdr-auto-foot">
+                        <el-button size="small" text type="primary" @click="setAllRightValues(col.key, distinctRightValues(col.key), true)">全选</el-button>
+                        <el-button size="small" @click="clearRightFilter(col.key)">清除筛选</el-button>
                       </div>
                     </div>
                   </el-popover>
-                  <span
-                    v-if="col.sortable !== false"
-                    class="col-sort"
-                    :class="{
-                      'is-active': rightSortState.prop === col.key,
-                      'is-asc': rightSortState.prop === col.key && rightSortState.order === 'asc',
-                      'is-desc': rightSortState.prop === col.key && rightSortState.order === 'desc'
-                    }"
-                    :title="rightSortTitle(col.key)"
-                    @click.stop="onRightSortClick(col.key)"
-                  >{{ rightSortState.prop === col.key ? (rightSortState.order === 'asc' ? '▲' : '▼') : '↕' }}</span>
                 </span>
               </template>
               <template v-if="col.tpl" #default="{ row }">
@@ -1403,6 +1398,14 @@ const fmtNum = (v) => {
 }
 
 /**
+ * 2026-12-06 库存类伪工单统一判断：「库存」与「可供应库存」在 sfaa_t 都没有工单主档，
+ * 不参与 BOM 展开/工单主档回查/按工单号刷新；齐套计算都走「库存行」专用公式。
+ * 集中判断避免只在齐套计算处放行、其它回查路径仍把可供应库存当真实工单（查不到数据或算错）。
+ */
+const STOCK_WORK_ORDERS = new Set(['库存', '可供应库存'])
+const isStockWorkOrder = (wo) => STOCK_WORK_ORDERS.has(String(wo ?? '').trim())
+
+/**
  * 工单未领量 = 工单总应发量(sfba013) - 工单已发料量(sfba016)，保存时写入 sfakuc014。
  * 保存重载后 sfba016 不在库中，改用库里已存的值(unissuedQty ← sfakuc014)回显。
  */
@@ -2033,7 +2036,7 @@ const loadMaterialPlan = async (orderNo, orderSeq, workOrders = [], extra = {}, 
     // 未录订单条件时，按左侧车间排程带出的工单号批量查询
     if (workOrders.length) cond.workorders = workOrders.join(',')
     // 左表键范围（工单号|订单号|序号|品号）：优先级高于仅工单号。
-    // 第4段品号可选：库存项工单号='库存'，同订单项次有多个库存品号行，必须带品号才能精确定位。
+    // 第4段品号可选：库存项工单号='库存'/'可供应库存'，同订单项次有多个库存品号行，必须带品号才能精确定位。
     if (leftKeys.length) {
       cond.leftkeys = leftKeys.map(k =>
         [k.workOrderNo, k.orderNo, k.orderSeq, k.itemNo || ''].join('|')
@@ -2056,7 +2059,7 @@ const loadMaterialPlan = async (orderNo, orderSeq, workOrders = [], extra = {}, 
     const list = Array.isArray(rows) ? rows : []
     // 2026-11-28 双保险后置过滤：左表三键模式下，把 (工单号|订单号|订单序号) 不在本批键集合里的行
     // 直接丢弃，杜绝任何环节（后端分支、分页、批量合并）把左表范围外的订单带进右表。
-    // 注意 getLeftKeys 传来的键没有第4段品号，库存行（工单号='库存'）按三键即可命中。
+    // 注意 getLeftKeys 传来的键没有第4段品号，库存行（工单号='库存'/'可供应库存'）按三键即可命中。
     let allowedKeys = null
     if (leftKeys.length) {
       allowedKeys = new Set(leftKeys.map((k) =>
@@ -2400,8 +2403,8 @@ const fillWoItemSeq = async () => {
   const woSet = new Set()
   for (const r of scheduledList.value) {
     const wo = String(r.sfaadocno ?? '').trim()
-    // 「库存」行无对应工单，回查必然失败，直接跳过
-    if (wo && wo !== '库存' && (!String(r.sfbaseq ?? '').trim() || !String(r.sfba016 ?? '').trim())) woSet.add(wo)
+    // 「库存」/「可供应库存」行无对应工单，回查必然失败，直接跳过
+    if (wo && !isStockWorkOrder(wo) && (!String(r.sfbaseq ?? '').trim() || !String(r.sfba016 ?? '').trim())) woSet.add(wo)
   }
   const woList = [...woSet].filter((wo) => !woItemSeqCache.value[wo])
   const CONCURRENCY = 6
@@ -2802,7 +2805,7 @@ const refreshUnissuedBatch = async (workOrders = [], ent = '60', site = 'NBYL', 
   let hit = 0
   for (const row of scheduledList.value) {
     const wo = String(row.sfaadocno ?? '').trim()
-    if (!wo || wo === '库存') continue
+    if (!wo || isStockWorkOrder(wo)) continue
     const it = String(row.itemno ?? '').trim()
     if (!it) continue
     const sq = String(row.sfbaseq ?? '').trim()
@@ -2829,7 +2832,7 @@ const applyWoPriority = (woMap = {}) => {
   let hit = 0
   for (const row of scheduledList.value) {
     const wo = String(row.sfaadocno ?? '').trim()
-    if (!wo || wo === '库存') continue
+    if (!wo || isStockWorkOrder(wo)) continue
     const seq = woMap[wo]
     if (seq !== undefined && seq !== null && String(seq).trim() !== '') {
       row.sfahucseq = String(seq).trim()
@@ -2882,7 +2885,8 @@ const computeAvailability = () => {
     return s === '' || isNaN(Number(s)) ? Infinity : Number(s)
   }
   const lockedOf = (r) => String(r?.sfakucstus ?? '').trim().toUpperCase() === 'Y'
-  const isStockRow = (r) => String(r?.sfaadocno ?? '').trim() === '库存'
+  // 2026-12-06：「可供应库存」与「库存」同为库存供应伪工单，成套数/齐套标志走同一专用公式
+  const isStockRow = (r) => isStockWorkOrder(r?.sfaadocno)
   // 计算优先序键：锁定 → 开工日期 → 优先级；未锁定且无开工日期的行排最后
   const keyOf = (r) => {
     const locked = lockedOf(r)
@@ -2938,7 +2942,7 @@ const computeAvailability = () => {
       if (myUnissued !== null && avail >= myUnissued) avail = myUnissued
       r.availQty = avail
       if (isStockRow(r)) {
-        // 库存行（工单号='库存'）2026-11-23 新口径，只改库存行，真实工单口径不变：
+        // 库存行（工单号='库存' / '可供应库存'）2026-11-23 新口径，只改库存行，真实工单口径不变：
         //  ① 库存可供应量 availQty 上面已按与物料完全相同的公式算好（扣更早/更高优先级的未领量，再按未领量封顶）；
         //  ② 成套数 sfakuc018 = 计算后的库存可供应量（原来是固定 0）；
         //  ③ 齐套标志 sfakuc019 = (库存可供应量 == 未领量) ? Y : N（原来是固定 Y）。
@@ -2995,7 +2999,7 @@ const dedupeRowsByPk = (rows = []) => {
 }
 
 /** 自动计算：分批保存右表全部行，每批一个事务，避免一次大事务长时间持锁 */
-const saveAllInBatches = async (onProgress = null, batchSize = 200, skipExistCheck = false, groupFilter = null, workOrderFilter = null, skipUnchangedCalc = false) => {
+const saveAllInBatches = async (onProgress = null, batchSize = 300, skipExistCheck = false, groupFilter = null, workOrderFilter = null, skipUnchangedCalc = false) => {
   // 与后端 /saveMaterialPlan 的 8 列主键校验对齐：这些必填列任一为空，后端会直接跳过该行
   // （工单号 sfakuc010 不在必填校验内，空值由前后端统一占位 '(无工单)'）
   const isSavable = (r) => ['orderno', 'orderseq', 'itemno', 'pmdocno', 'pmseq'].every(k => String(r?.[k] ?? '').trim())
@@ -3107,8 +3111,7 @@ const {
   toggleFixed: toggleRightColFixed,
   setFixedSide: setRightColFixedSide,
   onHeaderResize: onRightHeaderResize,
-  onSortClick: onRightSortClick,
-  sortTitle: rightSortTitle,
+  setSort: setRightSort,
   applySort: applyRightSort,
   resetColumns: resetRightColumns
 } = useTableColumns({
@@ -3118,13 +3121,14 @@ const {
   defaultSort: { prop: 'itemno', order: 'asc' }
 })
 
-/** 右表列头筛选（客户端） */
+/** 右表列头筛选（客户端）：三角菜单内用多选下拉选择该列值，兼容单选/多选 */
 const {
   filters: rightFilters,
-  isNumCol: isRightNumCol,
   hasFilterVal: hasRightFilterVal,
   filteredRows: filteredRightList,
   filterCount: rightFilterCount,
+  distinctValues: distinctRightValues,
+  setAllValues: setAllRightValues,
   clearFilter: clearRightFilter,
   clearAllFilters: clearAllRightFilters
 } = useColumnFilters(displayRightList, rightCols)
@@ -3291,13 +3295,13 @@ defineExpose({
    *  返回统计 { total, stock, byReq, fallback, forced } */
   assignUnmatchedRequisitions: (opts = {}) => assignUnmatchedRequisitions(opts),
   /** 自动计算：分批保存右表全部行 */
-  saveAllInBatches: (onProgress = null, batchSize = 200, skipExistCheck = false, groupFilter = null, workOrderFilter = null, skipUnchangedCalc = false) => saveAllInBatches(onProgress, batchSize, skipExistCheck, groupFilter, workOrderFilter, skipUnchangedCalc),
+  saveAllInBatches: (onProgress = null, batchSize = 300, skipExistCheck = false, groupFilter = null, workOrderFilter = null, skipUnchangedCalc = false) => saveAllInBatches(onProgress, batchSize, skipExistCheck, groupFilter, workOrderFilter, skipUnchangedCalc),
   /** 自动计算：算库存可供应量/成套数，并返回各工单最小成套数 */
   computeAvailability: () => computeAvailability(),
-  /** 库存行（工单号='库存'）的成套数/齐套标志结果，供宿主回写 sfahuc_t 对应库存行。
+  /** 库存行（工单号='库存' / '可供应库存'）的成套数/齐套标志结果，供宿主回写 sfahuc_t 对应库存行。
    *  用 订单号+订单序号+品号 定位（库存行没有真实工单号），键与 sfahuc_t 的 sfahuc004/005/002 对应。 */
   getStockRowKits: () => scheduledList.value
-    .filter(r => String(r.sfaadocno ?? '').trim() === '库存')
+    .filter(r => isStockWorkOrder(r.sfaadocno))
     .map(r => ({
       orderNo: String(r.orderno ?? '').trim(),
       orderSeq: String(r.orderseq ?? '').trim(),
@@ -3856,6 +3860,48 @@ defineExpose({
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 2026-12-01 与物料请购追踪主表一致的单三角表头：三角右下角、白色、点开排序+值勾选 */
+.hdr-inner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  cursor: move;
+  user-select: none;
+}
+.hdr-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hdr-auto {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  cursor: pointer;
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  text-shadow: 0 0 1px rgba(0, 0, 0, 0.35);
+}
+.hdr-auto:hover,
+.hdr-auto.is-active { color: #fff; font-weight: 700; }
+.hdr-auto-body { display: flex; flex-direction: column; gap: 6px; }
+.hdr-auto-actions { display: flex; align-items: center; justify-content: space-between; }
+.hdr-auto-sep { height: 1px; background: #ebeef5; margin: 2px 0; }
+.hdr-auto-sub { font-size: 12px; color: #606266; }
+.hdr-auto-checks { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; padding: 4px 2px; }
+.hdr-auto-checks .el-checkbox { height: 22px; margin-right: 0; }
+.hdr-auto-foot { display: flex; justify-content: flex-end; border-top: 1px solid #ebeef5; padding-top: 6px; }
 .col-filter {
   display: inline-flex;
   align-items: center;

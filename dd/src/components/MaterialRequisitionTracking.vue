@@ -133,48 +133,44 @@
           :show-overflow-tooltip="col.showOverflow"
         >
           <template #header>
-            <span class="mrt-th-inner" @contextmenu.prevent="openColMenu">
-              <span class="mrt-th-label">{{ col.label }}</span>
-              <el-popover v-if="col.type !== 'index'" placement="bottom" :width="220" trigger="click" popper-class="mrt-filter-pop">
+            <!-- 2026-12-01 与主计划表对齐：表头只保留右下角一个蓝色三角，点开后同时提供排序和值勾选筛选 -->
+            <span class="hdr-inner" @contextmenu.prevent="openColMenu">
+              <span class="hdr-label">
+                <!-- 同时保留 mrt-th-label 供原有列头拖拽识别；data-colkey 避免同名列串列 -->
+                <span class="hdr-label-text mrt-th-label" :data-colkey="col.key">{{ col.label }}</span>
+              </span>
+              <el-popover v-if="col.type !== 'index'" placement="bottom" :width="250" trigger="click" popper-class="hdr-auto-pop">
                 <template #reference>
-                  <span class="mrt-filter" :class="{ 'is-active': hasFilterVal(filters[col.key]) }" title="筛选此列">
-                    <svg viewBox="0 0 1024 1024" width="13" height="13"><path fill="currentColor" d="M128 170h768L544 554v300l-64 32V554L128 170z"/></svg>
-                  </span>
+                  <span
+                    class="hdr-auto"
+                    :class="{ 'is-active': hasFilterVal(filters[col.key]) || sortState.prop === col.key }"
+                    title="排序和筛选"
+                  >▾</span>
                 </template>
-                <div class="mrt-filter-body">
-                  <template v-if="isNumCol(col)">
-                    <div class="mrt-filter-row">
-                      <el-select v-model="filters[col.key].op" size="small" style="width:84px">
-                        <el-option label="等于 =" value="=" />
-                        <el-option label="大于 >" value=">" />
-                        <el-option label="小于 <" value="<" />
-                        <el-option label="≥" value=">=" />
-                        <el-option label="≤" value="<=" />
-                        <el-option label="≠" value="!=" />
-                      </el-select>
-                      <el-input v-model="filters[col.key].val" size="small" type="number" :placeholder="'数值'" style="width:104px" />
-                    </div>
-                  </template>
-                  <template v-else>
-                    <el-input v-model="filters[col.key].val" size="small" :placeholder="'含 «' + col.label + '»'" clearable />
-                  </template>
-                  <div class="mrt-filter-foot">
-                    <span class="mrt-filter-cnt" v-if="hasFilterVal(filters[col.key])">筛选中…</span>
-                    <el-button size="small" text type="primary" @click="clearFilter(col.key)">清除本列</el-button>
+                <div class="hdr-auto-body">
+                  <div class="hdr-auto-actions">
+                    <el-button link size="small" @click="setSort(col.key, 'asc')">↑ 升序</el-button>
+                    <el-button link size="small" @click="setSort(col.key, 'desc')">↓ 降序</el-button>
+                    <el-button link size="small" @click="setSort(col.key, '')">取消排序</el-button>
                   </div>
+                  <div class="hdr-auto-sep"></div>
+                  <div class="hdr-auto-sub">按此列值筛选（可多选）</div>
+                  <el-input v-model="hdrValueSearch[col.key]" size="small" clearable placeholder="搜索值" />
+                  <div class="hdr-auto-checks">
+                    <el-checkbox
+                      :model-value="(distinctValues(col.key).filter(v => v.includes(hdrValueSearch[col.key] || '')).length > 0) && distinctValues(col.key).filter(v => v.includes(hdrValueSearch[col.key] || '')).every(v => (filters[col.key].vals || []).includes(v))"
+                      @change="v => setAllValues(col.key, distinctValues(col.key).filter(x => x.includes(hdrValueSearch[col.key] || '')), v)"
+                    >全选</el-checkbox>
+                    <el-checkbox
+                      v-for="v in distinctValues(col.key).filter(v => v.includes(hdrValueSearch[col.key] || ''))"
+                      :key="v"
+                      :model-value="(filters[col.key].vals || []).includes(v)"
+                      @change="c => toggleValue(col.key, v, c)"
+                    >{{ v }}</el-checkbox>
+                  </div>
+                  <div class="hdr-auto-foot"><el-button size="small" @click="clearFilter(col.key)">清除筛选</el-button></div>
                 </div>
               </el-popover>
-              <span
-                v-if="col.type !== 'index'"
-                class="mrt-sort"
-                :class="{
-                  'is-active': sortState.prop === col.key,
-                  'is-asc': sortState.prop === col.key && sortState.order === 'asc',
-                  'is-desc': sortState.prop === col.key && sortState.order === 'desc'
-                }"
-                :title="sortTitle(col.key)"
-                @click.stop="onSortClick(col.key)"
-              >{{ sortState.prop === col.key ? (sortState.order === 'asc' ? '▲' : '▼') : '↕' }}</span>
             </span>
           </template>
           <template v-if="col.slot === 'reqDate'" #default="{ row }">
@@ -437,17 +433,57 @@ function onDocMouseDown(e) {
   if (editingIdx.value >= 0 && !e.target?.closest?.('.mrt-cell-edit, .mrt-reply-view')) exitEditReply()
 }
 
-// 主表列头筛选（客户端匹配，多列叠加为 AND）
-// 文本列：「包含」匹配；数字列（numeric 标记 或 align==='right'）：支持 大于/小于/等于 等运算符
+// 2026-12-01 主表列头筛选改为与主计划表一致的 Excel 式值勾选：
+// 表头只露出一个三角，展开后提供排序按钮 + 该列去重值勾选（单选/多选均可），列内 OR、跨列 AND。
+// 供应商名称也走同一套值勾选，候选值就是该列在当前主表数据中的去重结果，不再单独维护 el-select。
+const DATE_COLS = new Set(['审核日期', '采购日期', '需求日期', '最后变更需求时间', '最后一次收货日期'])
+const isDateCol = (col) => !!col && (col.date === true || DATE_COLS.has(col.key))
 const filters = reactive({})
 const isNumCol = (col) => col.numeric === true || col.align === 'right'
-const hasFilterVal = (f) => f && f.val != null && String(f.val).trim() !== ''
-// 筛选防抖：停止输入 200ms 后才重算过滤，避免每敲一个字就整表重渲染
+const hdrValueSearch = reactive({}) // 每个列头的「搜索值」输入框独立保存
+// 一次性从全量 tableData 建去重值缓存：避免每个复选框渲染都重复扫描千行数据；
+// 源数据用 tableData 而非 displayData，勾选过程中候选列表保持稳定，不会选一项后其余选项消失。
+const distinctValueMap = computed(() => {
+  const map = {}
+  mainCols.value.forEach(c => {
+    if (c.type === 'index') return
+    const set = new Set()
+    tableData.value.forEach(row => {
+      const v = row?.[c.key]
+      if (v == null || v === '') return
+      // 日期列可能带时分秒，候选值统一截取到日，筛选时按同样口径比较
+      set.add(isDateCol(c) ? String(v).slice(0, 10) : String(v))
+    })
+    map[c.key] = [...set].sort((a, b) => a.localeCompare(b, 'zh', { numeric: true }))
+  })
+  return map
+})
+const distinctValues = (key) => distinctValueMap.value[key] || []
+const toggleValue = (key, value, checked) => {
+  const f = filters[key]
+  if (!f) return
+  if (!Array.isArray(f.vals)) f.vals = []
+  const i = f.vals.indexOf(value)
+  if (checked && i < 0) f.vals.push(value)
+  if (!checked && i >= 0) f.vals.splice(i, 1)
+  f.val = '' // 值勾选与旧文本筛选互斥：勾选模式优先，避免两种条件叠加把数据全滤掉
+}
+const setAllValues = (key, values, checked) => { values.forEach(v => toggleValue(key, v, checked)) }
+// 有勾选值就视为筛选生效；否则兼容旧的字符串/数值筛选状态
+const hasFilterVal = (f) => {
+  if (!f) return false
+  if ((f.vals || []).length > 0) return true
+  return f.val != null && String(f.val).trim() !== ''
+}
+// 筛选防抖：勾选值变化后 200ms 才重算过滤，避免连续勾选时反复重渲染整表
 const filterSnap = shallowRef({})
 let filterTimer = null
 const syncFilterSnap = () => {
   const snap = {}
-  Object.keys(filters).forEach(k => { snap[k] = { op: filters[k].op, val: filters[k].val } })
+  // vals 必须复制一份：否则快照和 filters 共用同一个数组引用，清除筛选时快照会被就地改掉
+  Object.keys(filters).forEach(k => {
+    snap[k] = { op: filters[k].op, val: filters[k].val, vals: [...(filters[k].vals || [])] }
+  })
   filterSnap.value = snap
 }
 watch(filters, () => {
@@ -461,6 +497,11 @@ const displayData = computed(() => {
   if (!active.length) return tableData.value
   return tableData.value.filter(row => active.every(c => {
     const f = snap[c.key]
+    // Excel 式值勾选优先：勾选了若干值 → 只保留这些值；日期列按截断到日的口径比较
+    if ((f.vals || []).length) {
+      const v = row[c.key]
+      return f.vals.includes(isDateCol(c) ? String(v ?? '').slice(0, 10) : String(v ?? ''))
+    }
     const val = String(f.val).trim()
     if (isNumCol(c)) {
       const num = Number(row[c.key])
@@ -484,24 +525,13 @@ const filterCount = computed(() => mainCols.value.filter(c => hasFilterVal(filte
 const hasActiveFilter = computed(() => filterCount.value > 0)
 // 仅渲染可见列（visible !== false 即视为显示）；index 固定列始终显示
 const visibleMainCols = computed(() => mainCols.value.filter(c => c.visible !== false))
-const clearFilter = (key) => { if (filters[key]) filters[key].val = ''; syncFilterSnap() }
-const clearAllFilters = () => { Object.keys(filters).forEach(k => { if (filters[k]) filters[k].val = '' }); syncFilterSnap() }
+const clearFilterValue = (f) => { if (f) { f.val = ''; f.vals = [] } }
+const clearFilter = (key) => { clearFilterValue(filters[key]); syncFilterSnap() }
+const clearAllFilters = () => { Object.keys(filters).forEach(k => clearFilterValue(filters[k])); syncFilterSnap() }
 
-// 主表列头排序（客户端排序：点击表头排序箭头循环 无 → 升序 → 降序 → 无）
+// 主表列头排序：三角菜单里的显式按钮调用 setSort；排序状态仍驱动 sortedData（空值恒置末尾）
 const sortState = ref({ prop: '', order: '' }) // order: '' | 'asc' | 'desc'
-const onSortClick = (key) => {
-  const s = sortState.value
-  if (s.prop !== key) sortState.value = { prop: key, order: 'asc' }
-  else if (s.order === 'asc') sortState.value = { prop: key, order: 'desc' }
-  else if (s.order === 'desc') sortState.value = { prop: '', order: '' }
-  else sortState.value = { prop: key, order: 'asc' }
-}
-const sortTitle = (key) => {
-  if (sortState.value.prop !== key) return '升序排序'
-  if (sortState.value.order === 'asc') return '切换为降序'
-  if (sortState.value.order === 'desc') return '取消排序'
-  return '升序排序'
-}
+const setSort = (key, order) => { sortState.value = { prop: key, order: order || '' } }
 const sortedData = computed(() => {
   const { prop, order } = sortState.value
   if (!prop || !order) return displayData.value
@@ -686,8 +716,8 @@ const defaultSubCols = () => [
 ]
 const mainCols = ref(defaultMainCols())
 const subCols = ref(defaultSubCols())
-// 初始化每列的筛选状态对象（数字列默认 =，文本列默认 包含）
-mainCols.value.forEach(c => { filters[c.key] = { op: isNumCol(c) ? '=' : 'contains', val: '' } })
+// 初始化每列的筛选状态对象：val 兼容旧文本/数值条件，vals 承载三角菜单里的值勾选（单选/多选）
+mainCols.value.forEach(c => { filters[c.key] = { op: isNumCol(c) ? '=' : 'contains', val: '', vals: [] } })
 const mainStorageKey = 'mrt_main_col_order'
 const subStorageKey = 'mrt_sub_col_order'
 
@@ -934,8 +964,8 @@ function bindColumnDrag(tableRef, colsRef, storageKey) {
       if (e.button !== 0) return
       const th = e.target.closest('th')
       if (!th || !th.dataset.colkey) return
-      // 不干扰筛选/排序图标的点击
-      if (e.target.closest('.mrt-filter, .mrt-sort')) return
+      // 2026-12-01 不干扰右下角三角的点击：点到三角时只弹出菜单，不启动列拖拽
+      if (e.target.closest('.hdr-auto, .mrt-filter, .mrt-sort')) return
       dragCtx = { key: th.dataset.colkey, th, startX: e.clientX, startY: e.clientY, started: false }
       document.addEventListener('mousemove', onDocMouseMove)
       document.addEventListener('mouseup', onDocMouseUp)
@@ -1596,6 +1626,48 @@ const onFileChange = async (e) => {
   gap: 4px;
   line-height: 1;
 }
+/* 2026-12-01 表头风格对齐主计划表：文字占满剩余空间，右下角只放一个蓝色三角 */
+.hdr-inner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  cursor: move;
+  user-select: none;
+}
+.hdr-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 绝对定位到单元格右下角，不参与文字排布，也不占字符宽度 */
+.hdr-auto {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  cursor: pointer;
+  color: #409eff;
+  font-size: 10px;
+  line-height: 1;
+}
+.hdr-auto:hover { color: #409eff; font-weight: 700; }
+.hdr-auto.is-active { color: #409eff; font-weight: 700; }
+.hdr-auto-body { display: flex; flex-direction: column; gap: 6px; }
+.hdr-auto-actions { display: flex; align-items: center; justify-content: space-between; }
+.hdr-auto-sep { height: 1px; background: #ebeef5; margin: 2px 0; }
+.hdr-auto-sub { font-size: 12px; color: #606266; }
+.hdr-auto-checks { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; padding: 4px 2px; }
+.hdr-auto-checks .el-checkbox { height: 22px; margin-right: 0; }
+.hdr-auto-foot { display: flex; justify-content: flex-end; border-top: 1px solid #ebeef5; padding-top: 6px; }
 .mrt-colmenu {
   position: fixed;
   z-index: 3000;

@@ -32,8 +32,11 @@ public class sfahuc {
     private String sfahuc021;   // 采购件是否齐套（该工单所有采购件 sfakuc019 均为 Y 则 Y，否则 N）
     private String sfahuc022;   // 需求日期（直接上阶工单的开工日期；上阶无开工日期则逐级向上追溯，最终兜底出货日期）
     private String sfahuc023;   // 是否计划排程自动匹配（Y/N）：命中库存/自由工单自动适配的行写 Y（用户 2026-11-20 口径）
-    private String sfahuc025;   // 上级工单号：BOM 展开后直接上阶（实际提供需求日期的祖先）工单号，2026-11-26 新增
+    private String sfahuc025;   // 上级工单号：直接上阶的完整工单号串（多张空格分隔），2026-12-04 口径，需 VARCHAR2(200)
     private String sfahuc026;   // BOM层级：加入右表时从左侧 BOM 树的 level 带入，2026-11-26 新增（NUMBER(22)）
+    private String sfahuc027;   // 计划日期：2026-12-01 新列，取自主计划档 sfamuc_t.sfamuc013（YYYY-MM-DD）
+    private String sfahuc028;   // 需求数量：2026-12-04 新列，写入工单展开逐阶计算出的可排数量（NUMBER，仅供右表展示核对）
+    private String sfahuc029;   // 上阶品号：直接上阶 BOM 节点的品号，2026-12-09 新列
     private String costCenterName; // 成本中心名称（ooefl_t.ooefl003，查询时关联返回，不落库）
     // 2026-11-28 仅查询返回、不落库：左表行背景色状态（'new'=sfahuc024 空 / 'modified'=sfahuc024<sfahucmoddt / ''）
     private String calcStatus;
@@ -136,6 +139,15 @@ public class sfahuc {
 
     public String getSfahuc026() { return sfahuc026; }
     public void setSfahuc026(String sfahuc026) { this.sfahuc026 = sfahuc026; }
+
+    public String getSfahuc027() { return sfahuc027; }
+    public void setSfahuc027(String sfahuc027) { this.sfahuc027 = sfahuc027; }
+
+    public String getSfahuc028() { return sfahuc028; }
+    public void setSfahuc028(String sfahuc028) { this.sfahuc028 = sfahuc028; }
+
+    public String getSfahuc029() { return sfahuc029; }
+    public void setSfahuc029(String sfahuc029) { this.sfahuc029 = sfahuc029; }
 
     public String getCostCenterName() { return costCenterName; }
     public void setCostCenterName(String costCenterName) { this.costCenterName = costCenterName; }

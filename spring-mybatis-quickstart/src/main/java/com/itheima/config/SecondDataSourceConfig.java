@@ -1,5 +1,7 @@
 package com.itheima.config;
 
+import com.itheima.interceptor.TableChangeLogInterceptor;
+import org.apache.ibatis.plugin.Interceptor;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
@@ -41,6 +43,10 @@ public class SecondDataSourceConfig {
         // 不全局开启下划线转驼峰：second 数据源 mapper 众多，避免影响既有别名映射；
         // 主计划档显示字段改用「直接以 POJO 属性名作 SQL 别名」的方式处理。
         sessionFactory.setConfiguration(configuration);
+        // 2026-11-30 新增：sfahuc_t / sfamuc_t 的 UPDATE/DELETE 自动写 logjuc_t 变更日志。
+        // 只挂在 second(ERP) 数据源上，避免影响 primary/third 的 MySQL 库；
+        // 拦截器内部只处理白名单表，其余 SQL 原样放行。
+        sessionFactory.setPlugins(new Interceptor[]{new TableChangeLogInterceptor()});
         return sessionFactory.getObject();
     }
 

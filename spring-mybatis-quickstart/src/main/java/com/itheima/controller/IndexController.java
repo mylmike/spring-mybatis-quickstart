@@ -102,6 +102,10 @@ public class  IndexController {
     private PlatformTransactionManager secondTransactionManager;
 
     @Autowired
+    @Qualifier("secondDataSource")
+    private javax.sql.DataSource secondDataSource;
+
+    @Autowired
     private OrderMapper orderMapper;
 
     /**
@@ -230,8 +234,13 @@ public class  IndexController {
             params.put("ent", ent);
             params.put("site", site);
             params.put("workOrders", workOrders);
+            long t0 = System.currentTimeMillis();
             List<WorkOrderRow> rows = sfbaMapper.queryWorkOrdersBatch(params);
+            long dbCost = System.currentTimeMillis() - t0;
+            long t1 = System.currentTimeMillis();
             JSONArray headArr = groupHeads(rows);
+            long groupCost = System.currentTimeMillis() - t1;
+            System.out.println("[queryWorkOrdersBatch] wo=" + workOrders.size() + " rows=" + (rows == null ? 0 : rows.size()) + " dbCost=" + dbCost + "ms groupCost=" + groupCost + "ms");
 
             result.set("success", true);
             result.set("head", headArr);
@@ -292,6 +301,7 @@ public class  IndexController {
                     one.set("sfba013", r.getSfba013());
                     one.set("sfba016", r.getSfba016());
                     one.set("sfaa012", r.getSfaa012());
+                    one.set("sfaa050", r.getSfaa050());
                     one.set("imaf013", r.getImaf013());
                     list.add(one);
                 }
@@ -432,8 +442,10 @@ public class  IndexController {
             item.set("sfahuc020", h.getSfahuc020());                 // 采购件齐套数（所有采购件最小成套数）
             item.set("sfahuc021", h.getSfahuc021());                 // 采购件是否齐套 Y/N
             item.set("sfahuc022", h.getSfahuc022());                 // 需求日期（直接上阶工单开工日期，兜底出货日期）
-            item.set("sfahuc025", h.getSfahuc025());                 // 上级工单号（2026-11-26，与需求日期同源）
+            item.set("sfahuc025", h.getSfahuc025());                 // 上级工单号（直接上阶完整工单号串，多张空格分隔）
+            item.set("sfahuc029", h.getSfahuc029());                 // 上阶品号（2026-12-09 新增）
             item.set("sfahuc026", h.getSfahuc026());                 // BOM层级（2026-11-26，加入右表时从左侧 level 带入）
+            item.set("sfahuc028", h.getSfahuc028());                 // 需求数量（逐阶展开算出的可排数量，2026-12-04 新增）
             item.set("costCenterName", h.getCostCenterName());       // 成本中心名称（2026-11-26，ooefl_t.ooefl003）
             // 2026-11-28 左表行背景状态：calcStatus 由 SQL 用 TIMESTAMP 原生比较算出（'new'/'modified'/''），
             // 前端只按它决定行背景色；两个日期字符串只用于排查，不参与前端比较。
@@ -591,6 +603,14 @@ public class  IndexController {
                     item.set("sfahuc020", h.getSfahuc020());
                     item.set("sfahuc021", h.getSfahuc021());
                     item.set("sfahuc022", h.getSfahuc022());
+                    // 2026-12-04 修复：批量右表查询漏映射 023/024/025/026/027，
+                    // 导致「层级」「上阶工单号」「计划日期」等列在批量加载后显示为空（库里其实有值）。
+                    item.set("sfahuc023", h.getSfahuc023());
+                    item.set("sfahuc025", h.getSfahuc025());
+                    item.set("sfahuc029", h.getSfahuc029());   // 上阶品号（2026-12-09 新增）
+                    item.set("sfahuc026", h.getSfahuc026());
+                    item.set("sfahuc027", h.getSfahuc027());
+                    item.set("sfahuc028", h.getSfahuc028());   // 需求数量（逐阶展开算出的可排数量，2026-12-04 新增）
                     item.set("sfahucstus", h.getSfahucstus());
                     item.set("客户简称", h.getPmaal004());
                     item.set("业务员", h.getOoag011());
@@ -1235,16 +1255,20 @@ public class  IndexController {
                     record.setSfahuc016(getString(item, "sfahuc016"));   // 排程数量（前端传入）
                     record.setSfahuc022(getString(item, "sfahuc022"));   // 需求日期（YYYY-MM-DD，直接上阶工单开工日期）
                     record.setSfahuc023(getString(item, "sfahuc023"));   // 是否计划排程自动匹配（Y/N），自动适配的库存/工单行传 'Y'
-                    // 上级工单号（2026-11-26，BOM 展开后直接上阶，与需求日期一并写入）。
-                    // 兜底截断：SFAHUC025 为 VARCHAR2(20)，前端 BOM 节点 sfaadocno 可能是多张工单空格串，
-                    // 若超长则 ORA-12899 整批保存失败；这里取第一张并限长 20（与前端写入口径一致）。
+                    // 上级工单号（2026-12-04 口径：直接上阶的完整工单号串，多张空格分隔）。
+                    // 原来只取第一张并截 20 字符是为兼容 VARCHAR2(20)；字段已提交 DBA 扩容到 200，
+                    // 这里仅归一空白并按 200 兜底截断，不再丢掉后续工单号（未扩容前保存会 ORA-12899）。
                     String wo025 = getString(item, "sfahuc025");
                     if (wo025 != null && !wo025.trim().isEmpty()) {
-                        wo025 = wo025.trim().split("\\s+")[0];
-                        if (wo025.length() > 20) wo025 = wo025.substring(0, 20);
+                        wo025 = wo025.trim().replaceAll("\\s+", " ");
+                        if (wo025.length() > 200) wo025 = wo025.substring(0, 200);
                     }
                     record.setSfahuc025(wo025);
+                    record.setSfahuc029(getString(item, "sfahuc029"));   // 上阶品号（2026-12-09 新增列，与上级工单号一起计算）
                     record.setSfahuc026(getString(item, "sfahuc026"));   // BOM层级（2026-11-26，加入右表时从左侧 level 带入）
+                    // 2026-12-01 计划日期（YYYY-MM-DD）：前端取自主计划档 sfaguc013，落库 sfahuc_t.sfahuc027
+                    record.setSfahuc027(getString(item, "sfahuc027"));
+                    record.setSfahuc028(getString(item, "sfahuc028"));   // 需求数量（逐阶展开算出的可排数量，2026-12-04 新增列）
                     // 状态码（前端每条传入）：新增默认 'N'，更新时未传则保持原值（在分支内分别处理）
                     // 日产量 = 人数 * 工作时长 * UPPH：三项都有值才重算写入；
                     // 任一项缺失时置 null，配合 updateByPk 的「有值才更新」不覆盖库里原有日产量
@@ -1295,7 +1319,29 @@ public class  IndexController {
             int sfaaUpdateCount = 0;
             StringBuilder sfaaSyncMsg = new StringBuilder();
             if ((insertCount + updateCount) > 0 && !savedRecords.isEmpty()) {
-                // 同一工单+相同四个值只回写一次（一个工单的多个品号行通常共用同一订单信息，避免重复 update）
+                // 2026-12-08：先查 sfahuc_t，同一工单排多次时取最早开工/最晚完工回写 sfaa_t
+                Map<String, Map<String, Object>> __woRange = new HashMap<>();
+                try {
+                    List<String> __wos = new ArrayList<>();
+                    for (sfahuc r : savedRecords) {
+                        String wo = r.getSfahuc001();
+                        if (!isBlank(wo) && !__wos.contains(wo.trim())) __wos.add(wo.trim());
+                    }
+                    if (!__wos.isEmpty()) {
+                        String __ent = savedRecords.get(0).getSfahucent();
+                        String __site = savedRecords.get(0).getSfahucsite();
+                        List<Map<String, Object>> __ranges = sfahucMapper.minMaxDatesByWorkOrders(__ent, __site, __wos);
+                        if (__ranges != null) {
+                            for (Map<String, Object> g : __ranges) {
+                                String wo = stringValueIgnoreCase(g, "wo");
+                                if (!isBlank(wo)) __woRange.put(wo.trim(), g);
+                            }
+                        }
+                    }
+                } catch (Exception ex) {
+                    // 汇总查询失败时回退原单行回写口径，不影响保存结果
+                }
+                // 同一工单只回写一次（取该工单最早开工/最晚完工；来源单号/序号取第一条）
                 Map<String, Map<String, Object>> __sfaaParams = new LinkedHashMap<>();
                 for (sfahuc r : savedRecords) {
                     String o = r.getSfahuc004();   // 订单号
@@ -1306,15 +1352,23 @@ public class  IndexController {
                     if (isBlank(o) && isBlank(s) && isBlank(sd) && isBlank(ed)) {
                         continue;
                     }
+                    String wo = r.getSfahuc001();
+                    Map<String, Object> range = __woRange.get(isBlank(wo) ? "" : wo.trim());
+                    if (range != null) {
+                        String minS = stringValueIgnoreCase(range, "minStart");
+                        String maxE = stringValueIgnoreCase(range, "maxEnd");
+                        if (!isBlank(minS)) sd = minS;
+                        if (!isBlank(maxE)) ed = maxE;
+                    }
                     Map<String, Object> sp = new HashMap<>();
                     sp.put("ent", r.getSfahucent());
                     sp.put("site", r.getSfahucsite());
-                    sp.put("docno", r.getSfahuc001());
+                    sp.put("docno", wo);
                     sp.put("o", o);
                     sp.put("s", s);
                     sp.put("sd", sd);
                     sp.put("ed", ed);
-                    __sfaaParams.putIfAbsent(r.getSfahuc001() + "|" + o + "|" + s + "|" + sd + "|" + ed, sp);
+                    __sfaaParams.putIfAbsent(wo, sp);
                 }
                 for (Map<String, Object> sp : __sfaaParams.values()) {
                     try {
@@ -1720,6 +1774,59 @@ public class  IndexController {
             result.set("success", false);
             result.set("message", e.getMessage());
             e.printStackTrace();
+        }
+        return result;
+    }
+
+    /**
+     * 2026-12-03 重排前清理：查同一「订单号+序号+品号」下的自动匹配行(sfahuc023='Y')与占位行(无法配到工单/上阶已领料)。
+     * 2026-12-09：补上「上阶已领料」占位行，否则存量占位重排后一直显示，看起来像又新生成了一行。
+     * 前端/后端 Worker 查到后调用 /batchDeleteSfahuc 删除，再重算已排量，避免旧自动行把额度占满。
+     * 请求：{ sfahucent, sfahucsite, orders:[{no,seq,item}] }
+     * 返回：{ success, list:[{sfahuc001,sfahuc002,sfahuc004,sfahuc005,sfahuc008}] }
+     */
+    @PostMapping("/queryAutoScheduleRows")
+    public JSONObject queryAutoScheduleRows(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            String ent = getString(request, "sfahucent");
+            if (isBlank(ent)) ent = "60";
+            String site = getString(request, "sfahucsite");
+            if (isBlank(site)) site = "NBYL";
+            List<Map<String, Object>> orders = new ArrayList<>();
+            Object raw = request.get("orders");
+            if (raw instanceof List) {
+                for (Object o : (List<?>) raw) {
+                    if (!(o instanceof Map)) continue;
+                    Map<String, Object> one = new LinkedHashMap<>();
+                    one.put("no", getString((Map<String, Object>) o, "no"));
+                    one.put("seq", getString((Map<String, Object>) o, "seq"));
+                    one.put("item", getString((Map<String, Object>) o, "item"));
+                    orders.add(one);
+                }
+            }
+            Map<String, Object> qp = new HashMap<>();
+            qp.put("sfahucent", ent);
+            qp.put("sfahucsite", site);
+            qp.put("orders", orders);
+            // 2026-12-03 同样统一小写键，避免 /batchDeleteSfahuc 入参拿到空工单号
+            List<Map<String, Object>> autoList = new ArrayList<>();
+            if (!orders.isEmpty()) {
+                for (Map<String, Object> r : sfahucMapper.listAutoScheduleRowsByOrders(qp)) {
+                    Map<String, Object> n = new LinkedHashMap<>();
+                    n.put("sfahuc001", nvl(getValueIgnoreCase(r, "sfahuc001")));
+                    n.put("sfahuc002", nvl(getValueIgnoreCase(r, "sfahuc002")));
+                    n.put("sfahuc004", nvl(getValueIgnoreCase(r, "sfahuc004")));
+                    n.put("sfahuc005", nvl(getValueIgnoreCase(r, "sfahuc005")));
+                    n.put("sfahuc008", nvl(getValueIgnoreCase(r, "sfahuc008")));
+                    autoList.add(n);
+                }
+            }
+            result.set("success", true);
+            result.set("list", autoList);
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", "查询自动匹配/占位排程行失败：" + e.getMessage());
         }
         return result;
     }
@@ -3200,10 +3307,19 @@ public class  IndexController {
             // 与订单来源逻辑完全一致；根节点列名由 queryPsabItems 映射为 xmdd* 后复用原有构建逻辑
             boolean backupMode = !isBlank(getString(request, "psabdocno"));
             boolean openingMode = !backupMode && !isBlank(getString(request, "kdocno"));
+            // 销售预测分支（2026-12-06）：预测单号 = 'YL' + xmdcuc003(YYYY/MM/DD)，由前端按左表行传入；
+            // xmdcucseq(项次)当订单序号、xmdcuc001 当品号，根节点从 xmdcuc_t 取。
+            // 与订单/备单一样把根节点列名映射成 xmdd*，整棵树展开/工单关联/净需求口径完全复用。
+            boolean forecastMode = !backupMode && !openingMode && !isBlank(getString(request, "xmdcucdocno"));
             if (backupMode) {
                 docNo = getString(request, "psabdocno");
                 seq = getString(request, "psabseq");
                 itemNo = getString(request, "psab001");
+                if (isBlank(seq)) seq = "";
+            } else if (forecastMode) {
+                docNo = getString(request, "xmdcucdocno");
+                seq = getString(request, "xmdcucseq");
+                itemNo = getString(request, "xmdcuc001");
                 if (isBlank(seq)) seq = "";
             } else if (openingMode) {
                 // 期初数据：表 K 的 A/B/C 当作订单号/序号/品号，根节点按 C 品号展开
@@ -3226,6 +3342,19 @@ public class  IndexController {
                 if (!isBlank(docNo)) params.put("psabdocno", docNo);
                 if (!isBlank(itemNo)) params.put("psab001", itemNo);
                 if (!isBlank(seq)) params.put("psabseq", seq);
+            } else if (forecastMode) {
+                // 2026-12-08 性能优化 E：非合并后台批量传 forecastKeys，仅取勾选行；
+                // 未传时维持 2026-12-07 的三键+交货日收窄口径。
+                if (!isBlank(docNo)) params.put("xmdcucdocno", docNo);
+                Object rawForecastKeys = request.get("forecastKeys");
+                if (rawForecastKeys instanceof List && !((List<?>) rawForecastKeys).isEmpty()) {
+                    params.put("forecastKeys", rawForecastKeys);
+                } else {
+                    if (!isBlank(itemNo)) params.put("xmdcuc001", itemNo);
+                    if (!isBlank(seq)) params.put("xmdcucseq", seq);
+                    String shipDate = getStringAny(request, "xmdcuc002", "xmdd011");
+                    if (!isBlank(shipDate)) params.put("xmdcuc002", shipDate);
+                }
             } else if (openingMode) {
                 if (!isBlank(docNo)) params.put("kdocno", docNo);
                 if (!isBlank(itemNo)) params.put("kitem", itemNo);
@@ -3239,9 +3368,45 @@ public class  IndexController {
             _tm = System.nanoTime();
             List<Map<String, Object>> orderItems;
             if (backupMode) orderItems = dsdataMapper.queryPsabItems(params);
+            else if (forecastMode) {
+                // 展开行数列(xmdcuc005)按数据字典探测后再让 SQL 引用，未同步时 BOM 展开照常
+                detectXmdcucExpandedRows();
+                Object rawForecastKeys = params.get("forecastKeys");
+                if (rawForecastKeys instanceof List) {
+                    // 2026-12-08：按 500 键分批，避免 OR 链过长；仍只取勾选行。
+                    orderItems = new ArrayList<>();
+                    List<?> keys = (List<?>) rawForecastKeys;
+                    for (int from = 0; from < keys.size(); from += 500) {
+                        Map<String, Object> keyParams = new HashMap<>(params);
+                        keyParams.put("forecastKeys", new ArrayList<>(keys.subList(from, Math.min(from + 500, keys.size()))));
+                        List<Map<String, Object>> part = dsdataMapper.queryXmdcucItemsByKeys(keyParams);
+                        if (part != null) orderItems.addAll(part);
+                    }
+                } else {
+                    orderItems = dsdataMapper.queryXmdcucItems(params);
+                }
+            }
             else if (openingMode) orderItems = orderMapper.queryKItems(params);
             else orderItems = dsdataMapper.queryXmddItems(params);
             tXmddMs = (System.nanoTime() - _tm) / 1_000_000;
+
+            // 2026-12-08 性能优化 E/F：批量展开时所有根节点品号字典一次预取；
+            // 主件品号(parentItem)来自 Excel 透传、不在预测表里，按行键传入避免整单共用一个代表值。
+            Map<String, Map<String, String>> forecastRootDict = null;
+            Map<String, Object> parentItemByKey = new HashMap<>();
+            if (forecastMode) {
+                Set<String> rootItemSet = new LinkedHashSet<>();
+                for (Map<String, Object> oi : orderItems) {
+                    String ri = stringValueIgnoreCase(oi, "xmdd001");
+                    if (!isBlank(ri)) rootItemSet.add(ri.trim());
+                }
+                long _rootDictTm = System.nanoTime();
+                forecastRootDict = loadForecastRootDict(ent, site, lang, new ArrayList<>(rootItemSet));
+                tRootDictMs += (System.nanoTime() - _rootDictTm) / 1_000_000;
+                Object rawParent = request.get("parentItemByKey");
+                if (rawParent instanceof Map) parentItemByKey = (Map<String, Object>) rawParent;
+            }
+
             JSONArray tree = new JSONArray();
             JSONArray flat = new JSONArray();
 
@@ -3361,31 +3526,52 @@ public class  IndexController {
 
             for (Map<String, Object> item : orderItems) {
                 String rootItem = stringValueIgnoreCase(item, "xmdd001");
+                // 主件品号(上阶品号)：Excel 透传不落预测表；整单批量展开时按行键取回，避免共用代表行
+                String rootParentItem = stringValueIgnoreCase(item, "parentItem");
                 String orderDocNo = stringValueIgnoreCase(item, "xmdddocno");
                 String orderSeq = stringValueIgnoreCase(item, "xmddseq");
                 BigDecimal orderQty = toBigDecimal(getValueIgnoreCase(item, "xmdd005"));
                 String shipDate = stringValueIgnoreCase(item, "xmdd011");
                 if (isBlank(rootItem)) continue;
+                if (isBlank(rootParentItem) && !parentItemByKey.isEmpty()) {
+                    String parentKey = orderDocNo + "|" + orderSeq + "|" + rootItem + "|" + shipDate;
+                    rootParentItem = strVal(parentItemByKey, parentKey);
+                }
 
-                _tm = System.nanoTime();   // 根节点 3 次字典查询（补货策略/品名规格/成本中心）
-                // 根节点（订单品号）的补货策略 imaf013
-                Map<String, Object> rootIm = dsdataMapper.queryItemIm(ent, site, rootItem);
-                String rootIm013 = (rootIm == null) ? "" : stringValueIgnoreCase(rootIm, "imaf013");
-                // 根节点（订单品号）品名/规格
-                Map<String, Object> rootDesc = dsdataMapper.queryItemDesc(ent, lang, rootItem);
-                String rootImaal003 = (rootDesc == null) ? "" : stringValueIgnoreCase(rootDesc, "imaal003");
-                String rootImaal004 = (rootDesc == null) ? "" : stringValueIgnoreCase(rootDesc, "imaal004");
-                // 根节点（订单品号）默认成本中心 imae035 及其名称 ooefl003
-                Map<String, Object> rootCC = dsdataMapper.queryItemCostCenter(ent, site, rootItem, lang);
-                String rootIm035 = (rootCC == null) ? "" : stringValueIgnoreCase(rootCC, "imae035");
-                String rootIm035Name = (rootCC == null) ? "" : stringValueIgnoreCase(rootCC, "imae035Name");
-                tRootDictMs += (System.nanoTime() - _tm) / 1_000_000;
+                // 2026-12-08 性能优化 F：批量预取命中直接用内存字典；未命中/失败回退原单行查询。
+                String rootIm013, rootUnit, rootImaal003, rootImaal004, rootIm035, rootIm035Name;
+                Map<String, String> rootDict = forecastRootDict == null ? null : forecastRootDict.get(rootItem);
+                if (rootDict != null) {
+                    rootIm013 = rootDict.getOrDefault("imaf013", "");
+                    rootUnit = rootDict.getOrDefault("unit", "");
+                    rootImaal003 = rootDict.getOrDefault("imaal003", "");
+                    rootImaal004 = rootDict.getOrDefault("imaal004", "");
+                    rootIm035 = rootDict.getOrDefault("imae035", "");
+                    rootIm035Name = rootDict.getOrDefault("imae035Name", "");
+                } else {
+                    _tm = System.nanoTime();   // 根节点 3 次字典查询（补货策略/单位/品名规格/成本中心）
+                    Map<String, Object> rootIm = dsdataMapper.queryItemIm(ent, site, rootItem);
+                    rootIm013 = (rootIm == null) ? "" : stringValueIgnoreCase(rootIm, "imaf013");
+                    // 2026-12-07：根节点「单位」取品号主档 imaa006（随上面查询一并带回，不额外查库）
+                    rootUnit = (rootIm == null) ? "" : stringValueIgnoreCase(rootIm, "unit");
+                    Map<String, Object> rootDesc = dsdataMapper.queryItemDesc(ent, lang, rootItem);
+                    rootImaal003 = (rootDesc == null) ? "" : stringValueIgnoreCase(rootDesc, "imaal003");
+                    rootImaal004 = (rootDesc == null) ? "" : stringValueIgnoreCase(rootDesc, "imaal004");
+                    Map<String, Object> rootCC = dsdataMapper.queryItemCostCenter(ent, site, rootItem, lang);
+                    rootIm035 = (rootCC == null) ? "" : stringValueIgnoreCase(rootCC, "imae035");
+                    rootIm035Name = (rootCC == null) ? "" : stringValueIgnoreCase(rootCC, "imae035Name");
+                    tRootDictMs += (System.nanoTime() - _tm) / 1_000_000;
+                }
 
                 // 根节点：订单品号本身，实际用量=1
                 JSONObject root = new JSONObject();
                 root.set("订单号", orderDocNo);
                 root.set("订单序号", orderSeq);
                 root.set("订单品号", rootItem);
+                // 2026-12-06 右表「最上层品号」列：根节点本身即最上层，对应 xmdduc_t.xmdduc009
+                root.set("xmdduc009", rootItem);
+                // 主件品号(上阶品号)：2026-12-06 新增，采购件成本中心取它的 imae035
+                root.set("parentItem", rootParentItem);
                 root.set("imaf013", rootIm013);
                 root.set("imaal003", rootImaal003);
                 root.set("imaal004", rootImaal004);
@@ -3399,6 +3585,8 @@ public class  IndexController {
                 root.set("bmba010", "");
                 root.set("实际用量", BigDecimal.ONE);
                 root.set("订单需求用量", orderQty.setScale(0, RoundingMode.HALF_UP));
+                // 2026-12-07：根节点单位 = 品号主档 imaa006，与 BOM 子件行同口径
+                root.set("unit", rootUnit);
                 root.set("level", 1);
                 // 关联工单（按生产料号 sfaa010 = 根节点品号匹配）
                 attachSfaaInfo(root, sfaaIndex, qgdIndex, rootItem);
@@ -3417,6 +3605,8 @@ public class  IndexController {
                 attachDdkpsj(flatRoot, orderQty, ypgdsByItem, rootItem);
                 flatRoot.set("imaal003", rootImaal003);
                 flatRoot.set("imaal004", rootImaal004);
+                // 2026-12-07：根节点平铺行单位与树节点同口径，取品号主档 imaa006
+                flatRoot.set("unit", rootUnit);
                 flatRoot.set("xmdd011", shipDate);
                 flatRoot.set("imae035", rootIm035);
                 flatRoot.set("imae035Name", rootIm035Name);
@@ -3429,7 +3619,7 @@ public class  IndexController {
                 expandBomTree(ent, site, orderDocNo, orderSeq, shipDate, rootItem, rootItem, BigDecimal.ONE, orderQty,
                         children, flat, 2, new HashSet<>(), sfaaIndex, qgdIndex, ypgdsByItem, imaf013, xFlag, lang,
                         rootDates == null ? "" : rootDates[0], rootDates == null ? "" : rootDates[1],
-                        rootDates == null ? "" : rootDates[2], bomStats, bomCache);
+                        rootDates == null ? "" : rootDates[2], rootIm035, rootIm035Name, bomStats, bomCache);
                 tExpandMs += (System.nanoTime() - _tm) / 1_000_000;
             }
 
@@ -3437,6 +3627,10 @@ public class  IndexController {
             // 2026-11-25 主键扩品号：原来只按订单+序号会把同序号下多个品号合并为一行，
             // 现在按 订单号|序号|品号 分组，品号取 BOM 节点品号(bmba003)，根节点取「订单品号」，写库失败不影响 BOM 返回。
             _tm = System.nanoTime();
+            // 2026-12-07 性能优化 C：销售预测计算/查询不需要 sfaguc_t 需求汇总和 sfamuc_t 阶数回写，
+            // 原实现每行展开都做 findByKey+INSERT/UPDATE（每键 2 次 SQL），3549 行放大成上万次往返；
+            // 仅 forecastMode 跳过这两段，订单/备单/期初来源口径不变。
+            if (!forecastMode) {
             try {
                 Map<String, BigDecimal> demandByKey = new LinkedHashMap<>();
                 Map<String, String[]> keyParts = new LinkedHashMap<>();
@@ -3480,16 +3674,22 @@ public class  IndexController {
             } catch (Exception ex) {
                 System.out.println("[queryOrderBom] 回写 sfamuc_t.sfamuc014 阶数失败(字段是否已建?): " + ex.getMessage());
             }
-            tSfagucMs = (System.nanoTime() - _tm) / 1_000_000;
+            } // 2026-12-07：end if (!forecastMode)，销售预测跳过 sfaguc/sfamuc 回写
+            tSfagucMs = forecastMode ? 0 : (System.nanoTime() - _tm) / 1_000_000;
 
-            // 「只展开采购件」(imaf013='1')：递归阶段仍完整展开（保证深层采购件都能被访问到），
-            // 此处只保留采购件(imaf013='1')节点，并以「平铺」形式返回（无 children），由前端平铺展示。
-            // 不展示虚拟件（x_flag='N'）：与补货策略无关，虚拟件一律不返回
+            // 预计结存量：AMRP 版本 psoz001 默认 PMC，取最近计划后按料号汇总 SUM(psoz036)，写到节点 stockQty
+            // 2026-12-07 性能优化 A/C：原 timing 在库存查询之前就计算 totalMs，漏掉了最慢的一段；
+            // 现在把库存查询纳入打点，并在 calculateSfaluc 里复用节点 stockQty，避免一次计算重复扫 psoz_t。
+            long _stockTm = System.nanoTime();
+            Map<String, BigDecimal> stockQtyMap = loadStockQtyMap(ent, site, getString(request, "psoz001"));
+            long stockMs = (System.nanoTime() - _stockTm) / 1_000_000;
+            attachStockQty(tree, stockQtyMap);
+            attachStockQty(flat, stockQtyMap);
+
+            // 「只展开采购件」节点过滤在下面分支处理；虚拟件（x_flag='N'）一律不返回
             // ===== 性能打点汇总：写入返回体 timing（Postman 直接可见）+ 服务器日志 =====
-            long totalMs = (System.nanoTime() - t0) / 1_000_000;
             long bomQueryMs = bomStats[1] / 1_000_000;
             JSONObject timing = new JSONObject();
-            timing.set("totalMs", totalMs);
             timing.set("xmddMs", tXmddMs);
             timing.set("sfaaDirectMs", tSfaaDirectMs);
             timing.set("sfaaSchedMs", tSfaaSchedMs);
@@ -3501,19 +3701,20 @@ public class  IndexController {
             timing.set("bomQueryCount", bomStats[0]);          // queryBomChildren 实际DB调用次数
             timing.set("bomNodeCount", bomStats[2]);           // 递归节点数（与上一值对比可见重复查询量）
             timing.set("sfagucWriteMs", tSfagucMs);
+            timing.set("stockMs", stockMs);                    // 2026-12-07：预计结存查询，原先未计入 totalMs
+            timing.set("totalMs", (System.nanoTime() - t0) / 1_000_000);
             System.out.println("[queryOrderBom][TIMING] " + timing.toString());
-
-            // 预计结存量：AMRP 版本 psoz001 默认 PMC，取最近计划后按料号汇总 SUM(psoz036)，写到节点 stockQty
-            Map<String, BigDecimal> stockQtyMap = loadStockQtyMap(ent, site, getString(request, "psoz001"));
-            attachStockQty(tree, stockQtyMap);
-            attachStockQty(flat, stockQtyMap);
 
             boolean hideVirtual = "N".equalsIgnoreCase(String.valueOf(xFlag).trim());
             if ("1".equals(imaf013)) {
+                // 2026-12-07 修复：原逻辑只保留 imaf013='1'(采购件)，把委外件('3')一起过滤掉了，
+                // 导致用户反馈「计算后没有委外件品号」。委外件与采购件同属外发性质（计算里 purchaseLike 口径），
+                // 选择「采购件」筛选时也应包含委外件，与 queryBomChildren 的 IN('2','3') 自制口径对称。
                 JSONArray only = new JSONArray();
                 for (int i = 0; i < flat.size(); i++) {
                     JSONObject n = flat.getJSONObject(i);
-                    if (!"1".equals(n.getStr("imaf013"))) continue;
+                    String nodeIm013 = n.getStr("imaf013");
+                    if (!"1".equals(nodeIm013) && !"3".equals(nodeIm013)) continue;
                     if (hideVirtual && isVirtualNode(n)) continue;   // 兜底：虚拟件一律剔除
                     // flat 节点本身不含 children，直接复用其对象即可平铺展示
                     only.add(n);
@@ -3547,6 +3748,8 @@ public class  IndexController {
      * 需求评审「计算」：复用 /queryOrderBom 的 BOM 展开结果，自上而下倒推日期与净需求，写入 sfaluc_t。
      *
      * 入参：ent/site/订单号(xmdddocno)/订单序号(xmddseq)/品号(xmdd001)，备单来源传 psabdocno/psabseq/psab001；
+     *      销售预测来源(source='forecast')时上述三键来自 xmdcuc_t：单号='YL'+开单日(YYYY/MM/DD)、
+     *      序号=xmdcucseq(项次)、品号=xmdcuc001、数量=xmdcuc004（2026-12-06 新增）；
      *      x_flag='N' 不展示虚拟件（与左表一致）。
      * 规则：
      *   1) 当阶预计完工 sfaluc013 = 父级预计完工 - 1 天；无父级（订单根）时父级取订单交期；
@@ -3559,6 +3762,15 @@ public class  IndexController {
      *      预计结存只取 AMRP 版本 psoz001（默认 PMC）+ 最近一个计划 psoz002（按时间生成的编号，MAX），料号取 psoz038；
      *      采购件再按最小采购量(imaf146)与采购单位批量(imaf145)向上取整。
      * 写入前按 账套+据点+订单号+订单序号 删除旧结果，整体事务。
+     * 2026-12-06：销售预测来源额外写预算结果档 xmdduc_t——每个预测行（BOM 根）一行，
+     *   项次=xmdcucseq、品号=xmdcuc001、主件品号(上阶品号)=导入文件的 parentItem(没有则=xmdcuc001)、
+     *   数量=xmdcuc004、交货日=xmdcuc002、006/007/008=根节点的 sfaluc006/012/013；sfaluc_t 原写入不变。
+     *   成本中心：采购件(imaf013='1')取上阶品号(主件品号)的 imae035，自制/委外取自身 imae035。
+     *   009=最上层品号：取 BOM 最上层料号，即预测表对应料号 xmdcuc001（根节点 bmba003/订单品号），
+     *   用户 2026-12-06 在 T100 字段设计器新增该列，供下游按顶层料号汇总/匹配使用。
+     *   xmdduc_t 主键仅(ent,seq)，重算按项次先删后插；006~008/009 未同步时只写已存在的列。
+     * 2026-12-06 追加：xmdcuc_t.xmdcuc005 改存「计算后展开行数」(NUMBER(5,0))，不是主件品号字符串；
+     *   本接口按每个预测根节点实际写入的 sfaluc_t 行数回写，前端左表最后一列直接显示该值。
      */
     @PostMapping("/calculateSfaluc")
     public JSONObject calculateSfaluc(@RequestBody Map<String, Object> request) {
@@ -3575,6 +3787,13 @@ public class  IndexController {
             String xFlag = getString(request, "x_flag");
             // 与 /queryOrderBom 保持一致：不传默认展示虚拟件（'Y'），传 'N' 才上提隐藏
             if (isBlank(xFlag)) xFlag = "Y";
+            // 2026-12-07 计算选项：相同出货日期+相同品号合并为一条（数量汇总、日期取最早/最晚）
+            boolean mergeSameItemByShipDate = Boolean.parseBoolean(String.valueOf(request.get("mergeSameItemByShipDate")));
+            // 2026-12-08 性能优化 E：后台非合并也按单号整单展开（wideExpand），但不做结果合并。
+            // 仅销售预测后台批提交会传该开关，单条「计算」按钮不传，保持原逐行口径。
+            boolean batchExpandByDocNo = "forecast".equals(getString(request, "source"))
+                    && Boolean.parseBoolean(String.valueOf(request.get("batchExpandByDocNo")));
+            boolean wideExpand = mergeSameItemByShipDate || batchExpandByDocNo;
             if (isBlank(docNo)) {
                 result.set("success", false);
                 result.set("message", "缺少订单号，无法计算");
@@ -3587,12 +3806,42 @@ public class  IndexController {
             bomReq.put("site", site);
             bomReq.put("x_flag", xFlag);
             bomReq.put("xmdddocno", docNo);
-            bomReq.put("xmddseq", seq == null ? "" : seq);
-            bomReq.put("xmdd001", itemNo == null ? "" : itemNo);
+            // 2026-12-08 性能优化 E：wideExpand=合并模式或后台非合并批量模式。
+            // 合并模式按单号取整单（原口径）；非合并批量模式按 forecastKeys 只取勾选行，
+            // 两者都一次展开、区别只在展开后是否调用合并步骤。单条「计算」按钮仍按三键收窄。
+            if (wideExpand) {
+                bomReq.put("xmddseq", "");
+                bomReq.put("xmdd001", "");
+                if (mergeSameItemByShipDate) bomReq.remove("forecastKeys");
+            } else {
+                bomReq.put("xmddseq", seq == null ? "" : seq);
+                bomReq.put("xmdd001", itemNo == null ? "" : itemNo);
+            }
             if ("backup".equals(getString(request, "source"))) {
                 bomReq.put("psabdocno", docNo);
                 bomReq.put("psabseq", seq == null ? "" : seq);
                 bomReq.put("psab001", itemNo == null ? "" : itemNo);
+            } else if ("forecast".equals(getString(request, "source"))) {
+                // 销售预测：docNo/seq/itemNo 已经按 xmdd* 传入，这里补上预测表列名，
+                // 让 /queryOrderBom 走 forecastMode 从 xmdcuc_t 取根节点（数量 xmdcuc004）
+                bomReq.put("xmdcucdocno", docNo);
+                if (wideExpand) {
+                    // 2026-12-08 性能优化 E：合并/后台非合并都按单号取全部预测行，一次展开。
+                    // 坑：bomReq 是原始 request 的副本，Worker 已放入 xmdcucseq/xmdcuc001/xmdcuc002，
+                    // 不显式 remove 的话 queryXmdcucItems 仍会按代表行收窄，3549 行照样展开 3549 次。
+                    bomReq.remove("xmdcucseq");
+                    bomReq.remove("xmdcuc001");
+                    bomReq.remove("xmdcuc002");
+                    bomReq.remove("xmddseq");
+                    bomReq.remove("xmdd001");
+                    bomReq.remove("xmdd011");
+                } else {
+                    bomReq.put("xmdcucseq", seq == null ? "" : seq);
+                    bomReq.put("xmdcuc001", itemNo == null ? "" : itemNo);
+                    // 2026-12-07：计算也按主键第 4 列（预计交货日）定位预测行，避免同项次不同交货日混算
+                    String calcShipDate = getStringAny(request, "deliveryDate", "xmdd011");
+                    if (!isBlank(calcShipDate)) bomReq.put("xmdcuc002", calcShipDate);
+                }
             }
             JSONObject bomRes = queryOrderBom(bomReq);
             if (bomRes == null || !Boolean.TRUE.equals(bomRes.get("success"))) {
@@ -3607,25 +3856,284 @@ public class  IndexController {
                 return result;
             }
 
-            // 预计结存：一次取最近计划号，再按该计划把所有料号的 SUM(psoz036) 聚合成 Map，
-            // 避免每个 BOM 节点都按品号扫一遍 200 万行的计划档
-            // 合计条件：AMRP 版本 psoz001，默认 PMC（可由请求参数 psoz001 / amrpVersion 覆盖）
-            String planType = getString(request, "psoz001");
-            if (isBlank(planType)) planType = getString(request, "amrpVersion");
-            Map<String, BigDecimal> stockCache = loadStockQtyMap(ent, site, planType);
+            // 2026-12-07 性能优化 C：queryOrderBom 已查过预计结存并把 stockQty 挂到 BOM 节点，
+            // 这里直接从树收集即可，避免同一次计算对 psoz_t 扫两遍（原第 2 遍在 queryOrderBom 返回后）。
+            // 若节点上没有 stockQty（极端兜底路径），再回退原查询，口径不变。
+            Map<String, BigDecimal> stockCache = collectStockQtyMap(tree);
+            if (stockCache.isEmpty()) {
+                String planType = getString(request, "psoz001");
+                if (isBlank(planType)) planType = getString(request, "amrpVersion");
+                stockCache = loadStockQtyMap(ent, site, planType);
+            }
 
             List<Map<String, Object>> rows = new ArrayList<>();
             Map<String, Map<String, Object>> attrCache = new HashMap<>();
             int[] lineNo = {1};
             String headerShipDate = getStringAny(request, "deliveryDate", "xmdd011");
+            // 预算结果档 xmdduc_t（2026-12-06）：仅销售预测来源写，每个预测行（BOM 根）一行。
+            // sfaluc_t 的写入口径完全不变；xmdduc_t 的 006~008/009 列未同步时只写已存在的列。
+            boolean budgetMode = "forecast".equals(getString(request, "source"));
+            boolean budgetDatesReady = budgetMode && detectXmdducExtraColumns();
+            // 2026-12-07 销售预测已完全停用 sfaluc_t：xmdduc_t 主键含 010/011/012，
+            // 明细列未同步时不能写（否则 ORA-00904/ORA-01400），直接给明确错误而不是静默丢结果。
+            if (budgetMode && !OrderSqlProvider.XMDDUC_DETAIL_MODE) {
+                result.set("success", false);
+                result.set("message", "xmdduc_t 明细列(010~014)或主键(需含010)未就绪，无法计算；请先同步表结构后重启服务");
+                return result;
+            }
+            // 2026-12-06 排查用：实测 xmdduc_t 全表 0 行，这里把开关打到控制台，重算一次即可定位是 source 没到还是探测没过
+            System.out.println("[xmdduc_t] 写入开关 source=" + getString(request, "source")
+                    + ", budgetMode=" + budgetMode + ", detailMode=" + OrderSqlProvider.XMDDUC_DETAIL_MODE
+                    + ", datesReady=" + budgetDatesReady);
+            // ent/site 前面有空值兜底赋值，不是 effectively final；lambda 里必须用副本
+            final String calcEnt = ent;
+            final String calcSite = site;
+            List<Map<String, Object>> budgetRows = new ArrayList<>();
+            Map<String, String> costCenterCache = new HashMap<>();
+            // 2026-12-07 性能优化 C：整棵 BOM 的品号一次性批量预取属性/成本中心，
+            // 替代 calculateSfalucNode / 明细节点循环里逐品号查字典（每行几十次往返）。
+            Set<String> bomItems = new LinkedHashSet<>();
+            collectBomItems(tree, bomItems);
+            preloadItemPlanAttrs(calcEnt, calcSite, bomItems, attrCache);
+            Set<String> ccItems = new LinkedHashSet<>(bomItems);
+            for (int i = 0; i < tree.size(); i++) {
+                String rootParent = tree.getJSONObject(i).getStr("parentItem");
+                if (!isBlank(rootParent)) ccItems.add(rootParent.trim());
+            }
+            preloadCostCenters(calcEnt, calcSite, ccItems, costCenterCache);
+            // 2026-12-06 计算后展开行数回写：记录每个根节点在 rows 中的起始下标，
+            // 循环结束后用「下一个根节点起始下标 - 本节点起始下标」算该预测行自己的行数。
+            // 不能直接用 rows.size()：一次计算可能返回多个根节点，必须按行分别回写 xmdcuc005。
+            List<Integer> rootRowStarts = new ArrayList<>();
+            // 2026-12-06 budgetRows=0 排查：打印树规模与请求三键，区分「没 BOM 根节点」和「根节点键为空」
+            System.out.println("[xmdduc_t] 开始展开 tree=" + tree.size() + " 请求三键=" + docNo + "/" + seq + "/" + itemNo);
             for (int i = 0; i < tree.size(); i++) {
                 JSONObject root = tree.getJSONObject(i);
                 String shipDate = root.getStr("xmdd011");
                 if (isBlank(shipDate)) shipDate = headerShipDate;
                 LocalDate rootDate = parseSfalucDate(shipDate);
                 // 根节点没有父级：父级完工/开工都以订单交期为基准
+                int rowStart = rows.size(); // calculateSfalucNode 先写根节点，再递归子件，取 index 即根行
+                rootRowStarts.add(rowStart); // 2026-12-06 展开行数回写：本预测行的行数起点
+                // 展开本预测行的 BOM；合并模式要跨项次合并，故这里不逐根合并，等全部项次展开后统一处理
                 calculateSfalucNode(root, rootDate, rootDate, root.getStr("bmba001"),
-                        ent, site, docNo, seq, attrCache, stockCache, rows, lineNo);
+                        ent, site, docNo, seq, attrCache, stockCache, rows, lineNo, shipDate);
+                if (!budgetMode) continue;
+                String item = root.getStr("xmdd001");
+                if (isBlank(item)) item = root.getStr("bmba003");
+                if (isBlank(item)) item = root.getStr("bmba001");
+                // 2026-12-06：预算行为 0 的实测排查——根节点偶发没带 xmdd* 别名，兜底取请求三键，
+                // 避免因 queryOrderBom 别名差异导致整批预算结果被跳过。
+                if (isBlank(item)) item = itemNo;
+                String budgetSeq = root.getStr("xmddseq"); // 项次（xmdcucseq）
+                if (isBlank(budgetSeq)) budgetSeq = seq;
+                if (isBlank(item) || isBlank(budgetSeq)) {
+                    System.out.println("[xmdduc_t] 跳过根节点：xmdd001=" + root.getStr("xmdd001")
+                            + ", bmba003=" + root.getStr("bmba003") + ", bmba001=" + root.getStr("bmba001")
+                            + ", xmddseq=" + root.getStr("xmddseq") + ", 请求三键=" + docNo + "/" + seq + "/" + itemNo);
+                    continue;
+                }
+                Map<String, Object> rootCalc = rowStart < rows.size() ? rows.get(rowStart) : null;
+                // 主件品号(上阶品号)：优先取根节点携带的预测表主件品号；没有则回退为预测品号自身
+                String parentItem = root.getStr("parentItem");
+                if (isBlank(parentItem)) parentItem = getString(request, "parentItem");
+                if (isBlank(parentItem)) parentItem = item;
+                // 2026-12-06 用户口径：采购件(imaf013='1')本身没有成本中心，取「上阶品号(主件品号)」的 imae035；
+                // 自制/委外仍取自身 imae035。同品号只查一次字典，避免 N 次往返。
+                String rootMakeType = root.getStr("imaf013");
+                boolean rootPurchase = "1".equals(rootMakeType == null ? "" : rootMakeType.trim());
+                String rootCcItem = rootPurchase ? parentItem : item;
+                // 2026-12-07 性能优化 C：明细模式下 rootCostCenter 从未被使用（写库取 nodeCostCenter），
+                // 原先无条件查一次属于纯浪费；只有老口径才需要它。
+                String rootCostCenter = "";
+                if (!OrderSqlProvider.XMDDUC_DETAIL_MODE) {
+                    rootCostCenter = costCenterCache.computeIfAbsent(rootCcItem, k -> {
+                        Map<String, Object> cc = dsdataMapper.queryItemCostCenter(calcEnt, calcSite, k, "zh_CN");
+                        return cc == null ? "" : strVal(cc, "imae035");
+                    });
+                }
+
+                if (OrderSqlProvider.XMDDUC_DETAIL_MODE) {
+                    // 2026-12-06 明细模式：xmdduc_t 一行 = 一个 BOM 计算节点，右表不再读 sfaluc_t。
+                    // 001/002/006~008/010~014 写本节点结果，003/004/005/009 保留预测行抬头。
+                    for (int ri = rowStart; ri < rows.size(); ri++) {
+                        Map<String, Object> calc = rows.get(ri);
+                        String nodeParent = strVal(calc, "sfaluc001");
+                        String nodeItem = strVal(calc, "sfaluc002");
+                        boolean nodePurchase = "1".equals(strVal(calc, "makeType"));
+                        String nodeCcItem = nodePurchase ? nodeParent : nodeItem;
+                        String nodeCostCenter = costCenterCache.computeIfAbsent(nodeCcItem, k -> {
+                            Map<String, Object> cc = dsdataMapper.queryItemCostCenter(calcEnt, calcSite, k, "zh_CN");
+                            return cc == null ? "" : strVal(cc, "imae035");
+                        });
+                        Map<String, Object> b = new HashMap<>();
+                        b.put("ent", ent);
+                        b.put("site", site);
+                        b.put("seq", budgetSeq);
+                        // 2026-12-06 用户最新口径：明细模式下 xmdduc001=BOM行品号(本阶)，
+                        // xmdduc002=订单需求量(BOM 节点的「订单需求用量」，扣库存前)，
+                        // 与 xmdduc014 的净需求量(sfaluc016=订单需求-预计结存)不是同一个值。
+                        b.put("item", nodeItem);                              // xmdduc001 BOM行品号
+                        b.put("parentItem", parentItem);                      // 主件品号 → xmdduc004
+                        b.put("qty", strVal(calc, "orderDemandQty"));           // xmdduc002 订单需求量
+                        b.put("deliveryDate", shipDate);                      // 预计交货日 → xmdduc003
+                        b.put("costCenter", nodeCostCenter);                  // 本节点成本中心 → xmdduc005
+                        b.put("demandDate", strVal(calc, "sfaluc006"));
+                        b.put("startDate", strVal(calc, "sfaluc012"));
+                        b.put("finishDate", strVal(calc, "sfaluc013"));
+                        b.put("topItem", item);                               // xmdduc009 最上层品号
+                        b.put("docNo", strVal(calc, "sfaluc004"));            // xmdducdocno
+                        b.put("lineNo", strVal(calc, "sfalucseq"));           // xmdduc010 计算序号
+                        b.put("parentNode", nodeParent);                      // xmdduc011 上阶品号
+                        b.put("itemNode", nodeItem);                          // xmdduc012 本阶品号
+                        b.put("leadTime", strVal(calc, "leadTime"));          // xmdduc013
+                        b.put("netQty", strVal(calc, "sfaluc016"));           // xmdduc014
+                        budgetRows.add(b);
+                    }
+                } else {
+                    // 主键未扩到 docno+计算序号时继续老口径：每个预测行只写一行，避免 ORA-00001
+                    Map<String, Object> b = new HashMap<>();
+                    b.put("ent", ent);
+                    b.put("site", site);
+                    b.put("seq", budgetSeq);
+                    b.put("item", item);
+                    b.put("parentItem", parentItem);
+                    b.put("qty", root.getStr("xmdd014"));
+                    b.put("deliveryDate", shipDate);
+                    b.put("costCenter", rootCostCenter);
+                    b.put("demandDate", rootCalc == null ? "" : strVal(rootCalc, "sfaluc006"));
+                    b.put("startDate", rootCalc == null ? "" : strVal(rootCalc, "sfaluc012"));
+                    b.put("finishDate", rootCalc == null ? "" : strVal(rootCalc, "sfaluc013"));
+                    b.put("topItem", item);
+                    // 2026-12-07：主键含 010/011/012，老口径每行也必须写，否则 ORA-01400
+                    b.put("docNo", strVal(rootCalc, "sfaluc004"));
+                    b.put("lineNo", "1");
+                    b.put("parentNode", item);
+                    b.put("itemNode", item);
+                    b.put("leadTime", "");
+                    b.put("netQty", strVal(rootCalc, "sfaluc016"));
+                    budgetRows.add(b);
+                }
+            }
+            // 2026-12-07 跨项次合并：同一预测单号下全部项次已展开完，按(出货日期+品号)整批合并。
+            // 合并后行数变化，之前按根片段构建的 budgetRows 全部作废，用合并后的行 + 首根抬头重建。
+            if (mergeSameItemByShipDate && !rows.isEmpty()) {
+                int beforeMerge = rows.size();
+                List<Map<String, Object>> mergedAll = mergeRowsByShipDateAndItem(rows);
+                rows.clear();
+                rows.addAll(mergedAll); // 原地替换，保持 rows 引用不变（后续事务 lambda 要求 effectively final）
+                System.out.println("[xmdduc_t] 跨项次合并：单号=" + docNo + " 合并前=" + beforeMerge + " 合并后=" + rows.size());
+                if (budgetMode) {
+                    budgetRows.clear();
+                    rootRowStarts.clear();
+                    rootRowStarts.add(0); // 合并后整批视为一个整体；该列表只在非合并回写分支使用
+                    String firstItem = tree.size() > 0 ? strVal(tree.getJSONObject(0), "xmdd001") : itemNo;
+                    if (isBlank(firstItem)) firstItem = itemNo;
+                    String firstParent = tree.size() > 0 ? strVal(tree.getJSONObject(0), "parentItem") : "";
+                    if (isBlank(firstParent)) firstParent = getString(request, "parentItem");
+                    if (isBlank(firstParent)) firstParent = firstItem;
+                    // 先按原口径生成一份「合并结果」基础行，抬头取首项次
+                    List<Map<String, Object>> baseBudgetRows = new ArrayList<>();
+                    for (Map<String, Object> calc : rows) {
+                        Map<String, Object> b = new HashMap<>();
+                        b.put("ent", calcEnt);
+                        b.put("site", calcSite);
+                        b.put("seq", seq);
+                        b.put("item", strVal(calc, "sfaluc002"));
+                        b.put("parentItem", firstParent);
+                        b.put("qty", strVal(calc, "orderDemandQty"));
+                        // xmdduc003 保留合并行的出货日期（本行数据的业务口径），不要用目标预测行的交期覆盖，
+                        // 否则同一 seq 下不同交期的合并行会显示错误日期、且可能撞 xmdduc_t 主键。
+                        b.put("deliveryDate", strVal(calc, "shipDate"));
+                        String ccItem = "1".equals(strVal(calc, "makeType")) ? strVal(calc, "sfaluc001") : strVal(calc, "sfaluc002");
+                        b.put("costCenter", costCenterCache.computeIfAbsent(ccItem, k -> {
+                            Map<String, Object> cc = dsdataMapper.queryItemCostCenter(calcEnt, calcSite, k, "zh_CN");
+                            return cc == null ? "" : strVal(cc, "imae035");
+                        }));
+                        b.put("demandDate", strVal(calc, "sfaluc006"));
+                        b.put("startDate", strVal(calc, "sfaluc012"));
+                        b.put("finishDate", strVal(calc, "sfaluc013"));
+                        b.put("topItem", firstItem);
+                        b.put("docNo", strVal(calc, "sfaluc004"));
+                        b.put("lineNo", strVal(calc, "sfalucseq"));
+                        b.put("parentNode", strVal(calc, "sfaluc001"));
+                        b.put("itemNode", strVal(calc, "sfaluc002"));
+                        b.put("leadTime", strVal(calc, "leadTime"));
+                        b.put("netQty", strVal(calc, "sfaluc016"));
+                        baseBudgetRows.add(b);
+                    }
+                    // 2026-12-07 性能修正：不要按项次复制合并明细。
+                    // 复制一份/项次会让 xmdduc_t 行数成倍放大（312 行同单时会放大上万行），
+                    // 批量 INSERT/DELETE 反而把计算拖慢。合并结果只存一份，
+                    // 其它预测行通过 querySfaluc(mergeSameItemByShipDate=true) 按单号读取同一份结果。
+                    budgetRows.addAll(baseBudgetRows);
+                }
+            }
+            // 006~008/009 未同步到数据库时不写这些列，但日志里明确提示，避免用户以为已落库
+            if (budgetMode && !budgetDatesReady) {
+                System.out.println("[xmdduc_t] 计算日期列 XMDDUC006/007/008 尚未同步，本次仅写入 XMDDUC001~005");
+            }
+            if (budgetMode && !OrderSqlProvider.XMDDUC_TOP_ITEM_PRESENT) {
+                System.out.println("[xmdduc_t] 最上层品号列 XMDDUC009 尚未同步，本次不写入 xmdduc009");
+            }
+
+            // 2026-12-06 最终口径：xmdcuc005 是 NUMBER(5,0)，存「计算后展开的行数」，
+            // 不再存主件品号字符串（旧写法会 ORA-01722）。按预测行(ent+项次+单号)回写，
+            // 列未同步到数据字典时整段跳过，避免 ORA-00904 让计算失败。
+            List<Map<String, Object>> expandedRowUpdates = new ArrayList<>();
+            if (budgetMode && budgetRows.isEmpty()) {
+                System.out.println("[xmdduc_t] budgetMode=true 但 budgetRows=0，请检查 tree 是否为空 / 是否命中 forecast 分支");
+            }
+            if (budgetMode && detectXmdcucExpandedRows()) {
+                if (mergeSameItemByShipDate && !tree.isEmpty()) {
+                    // 2026-12-07 用户反馈：合并后 xmdcuc005（展开行数）原来只写首项次，其它预测行左表显示空白。
+                    // 现在遍历整单展开后的全部根节点，每项次都写同一份合并后的展开行数；
+                    // 根节点序号取「订单序号」（queryOrderBom 写入），xmddseq 可能为空，不能只取后者。
+                    Set<String> updKeys = new HashSet<>();
+                    for (int i = 0; i < tree.size(); i++) {
+                        JSONObject root = tree.getJSONObject(i);
+                        String updSeq = root.getStr("订单序号");
+                        if (isBlank(updSeq)) updSeq = root.getStr("xmddseq");
+                        if (isBlank(updSeq)) updSeq = seq;
+                        String updShipDate = root.getStr("xmdd011");
+                        if (isBlank(updShipDate)) updShipDate = headerShipDate;
+                        String updDocNo = root.getStr("订单号");
+                        if (isBlank(updDocNo)) updDocNo = docNo;
+                        if (isBlank(updSeq) || isBlank(updShipDate)) continue;
+                        if (!updKeys.add(updSeq + "|" + updShipDate + "|" + updDocNo)) continue;
+                        Map<String, Object> upd = new HashMap<>();
+                        upd.put("ent", calcEnt);
+                        upd.put("site", calcSite);
+                        upd.put("seq", updSeq);
+                        upd.put("deliveryDate", updShipDate);
+                        upd.put("docno", updDocNo);
+                        upd.put("expandedRows", rows.size());
+                        expandedRowUpdates.add(upd);
+                    }
+                } else {
+                    for (int i = 0; i < tree.size(); i++) {
+                        JSONObject root = tree.getJSONObject(i);
+                        int start = rootRowStarts.get(i);
+                        int end = (i + 1 < rootRowStarts.size()) ? rootRowStarts.get(i + 1) : rows.size();
+                        String updSeq = root.getStr("xmddseq");
+                        if (isBlank(updSeq)) updSeq = seq;
+                        // 2026-12-07：xmdcuc_t 主键含预计交货日，回写必须带它，否则同项次不同交货日会互相覆盖展开行数
+                        String updShipDate = root.getStr("xmdd011");
+                        if (isBlank(updShipDate)) updShipDate = headerShipDate;
+                        if (isBlank(updSeq) || isBlank(updShipDate)) continue;
+                        Map<String, Object> upd = new HashMap<>();
+                        upd.put("ent", calcEnt);
+                        upd.put("site", calcSite);
+                        upd.put("seq", updSeq);
+                        upd.put("deliveryDate", updShipDate);
+                        // 2026-12-07 单号已加入主键，回写必须带单号定位到本批次预测行
+                        String updDocNo = root.getStr("xmdddocno");
+                        if (isBlank(updDocNo)) updDocNo = docNo;
+                        upd.put("docno", updDocNo);
+                        upd.put("expandedRows", end - start);
+                        expandedRowUpdates.add(upd);
+                    }
+                }
             }
 
             Map<String, Object> key = new HashMap<>();
@@ -3638,9 +4146,55 @@ public class  IndexController {
             // 避免 @Transactional 未指定事务管理器时直接 500
             int[] deleted = {0};
             new TransactionTemplate(secondTransactionManager).execute(status -> {
-                deleted[0] = sfalucMapper.deleteByOrder(key);
-                if (!rows.isEmpty()) {
-                    sfalucMapper.batchInsert(Collections.singletonMap("rows", rows));
+                // 2026-12-07 销售预测完全停用 sfaluc_t：forecast 来源只写 xmdduc_t，
+                // 非 forecast（需求评审/备单/期初）仍沿用 sfaluc_t，避免影响其它模块。
+                if (!budgetMode) {
+                    deleted[0] = sfalucMapper.deleteByOrder(key);
+                    if (!rows.isEmpty()) {
+                        sfalucMapper.batchInsert(Collections.singletonMap("rows", rows));
+                    }
+                }
+                // 预算结果档：先删后插，重算不产生重复行
+                if (budgetMode && !budgetRows.isEmpty()) {
+                    if (mergeSameItemByShipDate) {
+                        // 跨项次合并后整单归到首项次，必须按单号删净该预测单全部旧明细
+                        Map<String, Object> del = new HashMap<>();
+                        del.put("ent", calcEnt);
+                        del.put("site", calcSite);
+                        del.put("docno", docNo);
+                        deleted[0] += orderMapper.deleteXmdducByDocNo(del);
+                    } else {
+                        // 2026-12-07 性能优化 D：原按 budgetRow 逐条 DELETE（明细模式下一节点一删），
+                        // 改成 collect 本次涉及的项次后一次 IN 删除；ent/site/docno 仍带上，范围不扩大。
+                        Set<String> seqs = new LinkedHashSet<>();
+                        for (Map<String, Object> b : budgetRows) seqs.add(strVal(b, "seq"));
+                        Map<String, Object> del = new HashMap<>();
+                        del.put("ent", calcEnt);
+                        del.put("site", calcSite);
+                        del.put("docno", docNo);
+                        del.put("seqs", new ArrayList<>(seqs));
+                        deleted[0] += orderMapper.deleteXmdducBySeqs(del);
+                    }
+                    // 2026-12-07 性能优化 B/D：整单展开后单次结果可能很大，
+                    // 原 UNION ALL 拼大 SQL 容易超长/绑定变量过多，按 500 行分块插入（仍远少于逐行 N+1）。
+                    int inserted = 0;
+                    for (int from = 0; from < budgetRows.size(); from += 500) {
+                        Map<String, Object> ins = new HashMap<>();
+                        ins.put("rows", new ArrayList<>(budgetRows.subList(from, Math.min(from + 500, budgetRows.size()))));
+                        inserted += orderMapper.batchInsertXmdduc(ins);
+                    }
+                    System.out.println("[xmdduc_t] 本次写入 budgetRows=" + budgetRows.size()
+                            + ", insert=" + inserted + ", detailMode=" + OrderSqlProvider.XMDDUC_DETAIL_MODE);
+                }
+                // 2026-12-06 xmdcuc005 回写与 sfaluc_t / xmdduc_t 同一事务：
+                // 任一步失败一起回滚，避免左表展开行数与右表计算结果不一致。
+                // 2026-12-07 性能优化 D：多行回写合并成一次 CASE UPDATE，减少逐行往返。
+                if (!expandedRowUpdates.isEmpty()) {
+                    Map<String, Object> updParams = new HashMap<>();
+                    updParams.put("ent", calcEnt);
+                    updParams.put("site", calcSite);
+                    updParams.put("rows", expandedRowUpdates);
+                    orderMapper.updateForecastExpandedRowsBatch(updParams);
                 }
                 return null;
             });
@@ -3655,7 +4209,13 @@ public class  IndexController {
             result.set("list", list);
             result.set("total", list.size());
             result.set("deleted", deleted[0]);
+            result.set("budgetInserted", budgetRows.size()); // 预算结果档写入行数（仅 forecast 来源）
+            // 2026-12-06 返回本次 sfaluc_t 展开行数，前端计算成功后直接更新左表最后一列，不用重新查询
+            result.set("expandedRows", rows.size());
             result.set("elapsedMs", (System.nanoTime() - t0) / 1_000_000);
+            // 2026-12-07 性能优化 A：把 queryOrderBom 的 timing 透出给后台 Worker，
+            // 每行 2 秒的瓶颈就能落到 xmdd/工单/BOM/库存/写库哪个阶段，避免凭猜优化。
+            result.set("timing", bomRes.get("timing"));
         } catch (Exception e) {
             String msg = e.getMessage();
             if (msg != null && msg.contains("ORA-00001")) {
@@ -3689,7 +4249,20 @@ public class  IndexController {
             params.put("site", site);
             params.put("docNo", docNo);
             params.put("seq", seq == null ? "" : seq);
-            List<Map<String, Object>> dbRows = sfalucMapper.queryByOrder(params);
+            // 2026-12-07 销售预测完全停用 sfaluc_t：forecast 来源只读 xmdduc_t，不再回退老表；
+            // 其它来源（需求评审/备单/期初）继续读 sfaluc_t。
+            boolean isForecastSource = "forecast".equals(getString(request, "source"));
+            boolean forecastDetail = isForecastSource
+                    && detectXmdducExtraColumns() && OrderSqlProvider.XMDDUC_DETAIL_MODE;
+            // 2026-12-07 性能修正：合并模式明细只存一份，按单号取整单结果；
+            // 非合并仍按 docNo+seq 取该预测行自己的明细，口径不变。
+            boolean mergedMode = Boolean.parseBoolean(String.valueOf(request.get("mergeSameItemByShipDate")));
+            List<Map<String, Object>> dbRows = isForecastSource
+                    ? (mergedMode ? orderMapper.queryXmdducByDocNo(params) : orderMapper.queryXmdducByOrder(params))
+                    : sfalucMapper.queryByOrder(params);
+            if (isForecastSource && (dbRows == null || dbRows.isEmpty())) {
+                System.out.println("[querySfaluc] xmdduc_t 无明细（销售预测已停用 sfaluc_t，不再回退）：" + docNo + "/" + seq);
+            }
             JSONArray list = new JSONArray();
             final String queryEnt = ent;
             final String querySite = site;
@@ -3697,16 +4270,19 @@ public class  IndexController {
                 Map<String, Map<String, Object>> attrCache = new HashMap<>();
                 for (Map<String, Object> row : dbRows) {
                     JSONObject o = sfalucRowJson(row);
-                    String item = strVal(row, "sfaluc002");
-                    Map<String, Object> attrs = attrCache.computeIfAbsent(item, k -> {
-                        Map<String, Object> p = new HashMap<>();
-                        p.put("ent", queryEnt);
-                        p.put("site", querySite);
-                        p.put("item", k);
-                        Map<String, Object> r = sfalucMapper.queryItemPlanAttrs(p);
-                        return r == null ? new HashMap<>() : r;
-                    });
-                    o.set("leadTime", leadTimeOf(attrs, strVal(attrs, "imaf013")));
+                    if (!forecastDetail) {
+                        // 老 sfaluc_t 没存前置时间，按品号字典补算；xmdduc 明细已从 xmdduc013 带出
+                        String item = strVal(row, "sfaluc002");
+                        Map<String, Object> attrs = attrCache.computeIfAbsent(item, k -> {
+                            Map<String, Object> p = new HashMap<>();
+                            p.put("ent", queryEnt);
+                            p.put("site", querySite);
+                            p.put("item", k);
+                            Map<String, Object> r = sfalucMapper.queryItemPlanAttrs(p);
+                            return r == null ? new HashMap<>() : r;
+                        });
+                        o.set("leadTime", leadTimeOf(attrs, strVal(attrs, "imaf013")));
+                    }
                     list.add(o);
                 }
             }
@@ -3718,6 +4294,65 @@ public class  IndexController {
             result.set("message", e.getMessage());
         }
         return result;
+    }
+
+    /**
+     * 2026-12-08 性能优化 F：销售预测整单批量展开时，一次预取所有根节点品号字典。
+     * 原实现每根节点 3 次 SQL（补货策略/单位、品名规格、成本中心），3549 行放大成上万次往返；
+     * 这里复用 DsdataMapper 已有的 Batch 方法，按 500 品号分批避免绑定变量过多。
+     * 返回 null 表示批量查询失败，调用方回退单行查询，保证不丢字段口径。
+     */
+    private Map<String, Map<String, String>> loadForecastRootDict(String ent, String site, String lang,
+                                                                  List<String> items) {
+        if (items == null || items.isEmpty()) return new HashMap<>();
+        Map<String, Map<String, String>> dict = new HashMap<>();
+        // 先给每个品号放空字典：主档无数据时也不回退单行查询，避免空结果放大成 N 次往返
+        for (String item : items) dict.put(item, new HashMap<>());
+        try {
+            for (int from = 0; from < items.size(); from += 500) {
+                List<String> chunk = new ArrayList<>(items.subList(from, Math.min(from + 500, items.size())));
+                Map<String, Object> p = new HashMap<>();
+                p.put("ent", ent);
+                p.put("site", site);
+                p.put("lang", lang);
+                p.put("items", chunk);
+
+                List<Map<String, Object>> imRows = dsdataMapper.queryItemImBatch(p);
+                if (imRows != null) {
+                    for (Map<String, Object> r : imRows) {
+                        String item = stringValueIgnoreCase(r, "imaf001");
+                        if (isBlank(item)) continue;
+                        Map<String, String> d = dict.computeIfAbsent(item.trim(), k -> new HashMap<>());
+                        d.put("imaf013", stringValueIgnoreCase(r, "imaf013"));
+                        d.put("unit", stringValueIgnoreCase(r, "unit"));
+                    }
+                }
+                List<Map<String, Object>> descRows = dsdataMapper.queryItemDescBatch(p);
+                if (descRows != null) {
+                    for (Map<String, Object> r : descRows) {
+                        String item = stringValueIgnoreCase(r, "imaal001");
+                        if (isBlank(item)) continue;
+                        Map<String, String> d = dict.computeIfAbsent(item.trim(), k -> new HashMap<>());
+                        d.put("imaal003", stringValueIgnoreCase(r, "imaal003"));
+                        d.put("imaal004", stringValueIgnoreCase(r, "imaal004"));
+                    }
+                }
+                List<Map<String, Object>> ccRows = dsdataMapper.queryItemCostCenterBatch(p);
+                if (ccRows != null) {
+                    for (Map<String, Object> r : ccRows) {
+                        String item = stringValueIgnoreCase(r, "itemNo");
+                        if (isBlank(item)) continue;
+                        Map<String, String> d = dict.computeIfAbsent(item.trim(), k -> new HashMap<>());
+                        d.put("imae035", stringValueIgnoreCase(r, "imae035"));
+                        d.put("imae035Name", stringValueIgnoreCase(r, "imae035Name"));
+                    }
+                }
+            }
+        } catch (Exception e) {
+            System.out.println("[queryOrderBom][TIMING] 根节点字典批量预取失败，回退单行查询: " + e.getMessage());
+            return null;
+        }
+        return dict;
     }
 
     /**
@@ -3762,6 +4397,26 @@ public class  IndexController {
         }
     }
 
+    /**
+     * 2026-12-07 性能优化 C：从 queryOrderBom 已带 stockQty 的 BOM 树收集 品号->预计结存。
+     * 只用于 calculateSfaluc 内部复用，避免重复查 psoz_t；递归取 children，节点缺 stockQty 时跳过。
+     */
+    private Map<String, BigDecimal> collectStockQtyMap(JSONArray nodes) {
+        Map<String, BigDecimal> map = new HashMap<>();
+        if (nodes == null) return map;
+        for (int i = 0; i < nodes.size(); i++) {
+            JSONObject n = nodes.getJSONObject(i);
+            if (n == null) continue;
+            String item = n.getStr("bmba003");
+            if (isBlank(item)) item = n.getStr("bmba001");
+            Object qty = n.get("stockQty");
+            if (!isBlank(item) && qty != null) map.put(item.trim(), toBigDecimal(qty));
+            Object kids = n.get("children");
+            if (kids instanceof JSONArray) map.putAll(collectStockQtyMap((JSONArray) kids));
+        }
+        return map;
+    }
+
     /** 查询当前账套+据点下已计算过的订单号+序号，前端给左表对应行加浅蓝底 */
     @PostMapping("/queryCalculatedOrders")
     public JSONObject queryCalculatedOrders(@RequestBody Map<String, Object> request) {
@@ -3774,7 +4429,11 @@ public class  IndexController {
             Map<String, Object> params = new HashMap<>();
             params.put("ent", ent);
             params.put("site", site);
-            List<Map<String, Object>> dbRows = sfalucMapper.queryCalculatedOrders(params);
+            // 2026-12-07 销售预测已计算标记只读 xmdduc_t，不再回退 sfaluc_t；其它来源仍读 sfaluc_t
+            boolean isForecastSource = "forecast".equals(getString(request, "source"));
+            List<Map<String, Object>> dbRows = isForecastSource
+                    ? orderMapper.queryCalculatedForecastOrders(params)
+                    : sfalucMapper.queryCalculatedOrders(params);
             JSONArray list = new JSONArray();
             if (dbRows != null) {
                 for (Map<String, Object> row : dbRows) {
@@ -3794,6 +4453,69 @@ public class  IndexController {
     }
 
     /**
+     * 2026-12-07 性能优化 C：收集整棵 BOM 的品号（含根节点），用于批量预取属性/成本中心。
+     * 用 LinkedHashSet 去重并保持展开顺序，避免 calculateSfalucNode 每节点一次字典查询。
+     */
+    private void collectBomItems(JSONArray nodes, Set<String> items) {
+        if (nodes == null) return;
+        for (int i = 0; i < nodes.size(); i++) {
+            JSONObject n = nodes.getJSONObject(i);
+            if (n == null) continue;
+            String item = n.getStr("bmba003");
+            if (isBlank(item)) item = n.getStr("bmba001");
+            if (!isBlank(item)) items.add(item.trim());
+            Object kids = n.get("children");
+            if (kids instanceof JSONArray) collectBomItems((JSONArray) kids, items);
+        }
+    }
+
+    /** 2026-12-07 性能优化 C：按 500 品号一批预取计算属性，失败时保留原逐节点兜底口径 */
+    private void preloadItemPlanAttrs(String ent, String site, Set<String> items,
+                                      Map<String, Map<String, Object>> attrCache) {
+        List<String> list = new ArrayList<>(items);
+        for (int from = 0; from < list.size(); from += 500) {
+            Map<String, Object> p = new HashMap<>();
+            p.put("ent", ent);
+            p.put("site", site);
+            p.put("items", new ArrayList<>(list.subList(from, Math.min(from + 500, list.size()))));
+            try {
+                List<Map<String, Object>> rows = sfalucMapper.queryItemPlanAttrsBatch(p);
+                if (rows != null) {
+                    for (Map<String, Object> row : rows) {
+                        String item = stringValueIgnoreCase(row, "item");
+                        if (!isBlank(item)) attrCache.putIfAbsent(item.trim(), row);
+                    }
+                }
+            } catch (Exception e) {
+                System.out.println("[itemPlanAttrs] 批量预取失败，回退逐品号查询: " + e.getMessage());
+            }
+        }
+    }
+
+    /** 2026-12-07 性能优化 C：按 500 品号一批预取默认成本中心，替代逐节点 queryItemCostCenter */
+    private void preloadCostCenters(String ent, String site, Set<String> items, Map<String, String> cache) {
+        List<String> list = new ArrayList<>(items);
+        for (int from = 0; from < list.size(); from += 500) {
+            Map<String, Object> p = new HashMap<>();
+            p.put("ent", ent);
+            p.put("site", site);
+            p.put("lang", "zh_CN");
+            p.put("items", new ArrayList<>(list.subList(from, Math.min(from + 500, list.size()))));
+            try {
+                List<Map<String, Object>> rows = dsdataMapper.queryItemCostCenterBatch(p);
+                if (rows != null) {
+                    for (Map<String, Object> row : rows) {
+                        String item = stringValueIgnoreCase(row, "itemNo");
+                        if (!isBlank(item)) cache.putIfAbsent(item.trim(), strVal(row, "imae035"));
+                    }
+                }
+            } catch (Exception e) {
+                System.out.println("[costCenter] 批量预取失败，回退逐品号查询: " + e.getMessage());
+            }
+        }
+    }
+
+    /**
      * 递归计算单个 BOM 节点并把结果加入待写入列表。
      * parentFinish：父级预计完工（根节点为订单交期）；parentStart：父级预计开工（采购件需求日期基准）；
      * overrideParentItem：虚拟件上提后的实际上阶品号。
@@ -3802,7 +4524,8 @@ public class  IndexController {
                                      String ent, String site, String docNo, String seq,
                                      Map<String, Map<String, Object>> attrCache,
                                      Map<String, BigDecimal> stockCache,
-                                     List<Map<String, Object>> rows, int[] lineNo) {
+                                     List<Map<String, Object>> rows, int[] lineNo,
+                                     String shipDate) {
         if (node == null) return;
         String item = node.getStr("bmba003");
         if (isBlank(item)) item = node.getStr("bmba001");
@@ -3874,7 +4597,13 @@ public class  IndexController {
         // 预计开/完工只对自制件、委外件有意义；采购件只写需求日期
         row.put("sfaluc013", purchase ? "" : ymd(finish));
         row.put("sfaluc016", net.toPlainString());
+        // 2026-12-06：订单需求用量(sfaluc016 扣库存前的原始需求)与净需求不同，明细模式 xmdduc002 要用它
+        row.put("orderDemandQty", demand.toPlainString());
+        // 2026-12-07 合并选项用：出货日期来自预测行预计交货日，仅内存字段，不写 sfaluc_t/xmdduc_t
+        row.put("shipDate", shipDate == null ? "" : shipDate);
         row.put("leadTime", leadTimeOf(attrs, makeType));
+        // 2026-12-06 明细模式需要按节点判断采购件成本中心；此字段只留内存，不写 sfaluc_t
+        row.put("makeType", makeType);
         rows.add(row);
 
         Object childObj = node.get("children");
@@ -3883,10 +4612,60 @@ public class  IndexController {
             for (Object child : (JSONArray) childObj) {
                 if (child instanceof JSONObject) {
                     calculateSfalucNode((JSONObject) child, finish, start, nextParentItem,
-                            ent, site, docNo, seq, attrCache, stockCache, rows, lineNo);
+                            ent, site, docNo, seq, attrCache, stockCache, rows, lineNo, shipDate);
                 }
             }
         }
+    }
+
+    /**
+     * 2026-12-07 计算选项：相同出货日期 + 相同品号合并为一条展开行（平铺，不保留树形）。
+     * 聚合口径（用户确认）：
+     *   订单需求量 orderDemandQty = 合计；净需求 sfaluc016 = 合计；
+     *   需求日期 sfaluc006 = 最早；预计开工 sfaluc012 = 最早；预计完工 sfaluc013 = 最晚。
+     * 其他字段（品号/上阶/成本中心/前置时间/是否采购件等）取组内第一行，sfalucseq 重新连续编号。
+     * 注意：合并发生在写入 sfaluc_t / xmdduc_t 之前，故落库与右表显示都是合并后的行。
+     */
+    private List<Map<String, Object>> mergeRowsByShipDateAndItem(List<Map<String, Object>> rows) {
+        if (rows == null || rows.isEmpty()) return rows;
+        LinkedHashMap<String, Map<String, Object>> merged = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            if (row == null) continue;
+            String shipDate = strVal(row, "shipDate");
+            String item = strVal(row, "sfaluc002");
+            String key = shipDate + "|" + item;
+            Map<String, Object> exist = merged.get(key);
+            if (exist == null) {
+                merged.put(key, new LinkedHashMap<>(row));
+                continue;
+            }
+            exist.put("orderDemandQty", sumDecimal(strVal(exist, "orderDemandQty"), strVal(row, "orderDemandQty")));
+            exist.put("sfaluc016", sumDecimal(strVal(exist, "sfaluc016"), strVal(row, "sfaluc016")));
+            exist.put("sfaluc006", minDate(strVal(exist, "sfaluc006"), strVal(row, "sfaluc006")));
+            exist.put("sfaluc012", minDate(strVal(exist, "sfaluc012"), strVal(row, "sfaluc012")));
+            exist.put("sfaluc013", maxDate(strVal(exist, "sfaluc013"), strVal(row, "sfaluc013")));
+        }
+        List<Map<String, Object>> result = new ArrayList<>(merged.values());
+        int[] line = {1};
+        for (Map<String, Object> row : result) row.put("sfalucseq", String.valueOf(line[0]++));
+        return result;
+    }
+
+    /** 两个 YYYY-MM-DD 日期字符串求和/比较辅助：空串按 0 或无穷处理 */
+    private String sumDecimal(String a, String b) {
+        BigDecimal x = a == null || a.trim().isEmpty() ? BigDecimal.ZERO : new BigDecimal(a);
+        BigDecimal y = b == null || b.trim().isEmpty() ? BigDecimal.ZERO : new BigDecimal(b);
+        return x.add(y).stripTrailingZeros().toPlainString();
+    }
+    private String minDate(String a, String b) {
+        if (isBlank(a)) return b == null ? "" : b;
+        if (isBlank(b)) return a;
+        return a.compareTo(b) <= 0 ? a : b;
+    }
+    private String maxDate(String a, String b) {
+        if (isBlank(a)) return b == null ? "" : b;
+        if (isBlank(b)) return a;
+        return a.compareTo(b) >= 0 ? a : b;
     }
 
     /** 展示用固定前置时间：采购/委外取 imaf171+imaf172，自制取 imae071 */
@@ -3960,6 +4739,11 @@ public class  IndexController {
         o.set("sfaluc012", strVal(row, "sfaluc012"));
         o.set("sfaluc013", strVal(row, "sfaluc013"));
         o.set("sfaluc016", strVal(row, "sfaluc016"));
+        // 2026-12-06 明细模式从 xmdduc013 直接带出前置时间；老 sfaluc 查询仍由调用方另行补算
+        o.set("leadTime", strVal(row, "leadTime"));
+        // 2026-12-07 跨项次合并展示用：出货日期 + 订单需求量（扣库存前），仅内存字段不落库
+        o.set("shipDate", strVal(row, "shipDate"));
+        o.set("orderDemandQty", strVal(row, "orderDemandQty"));
         return o;
     }
 
@@ -4267,6 +5051,65 @@ public class  IndexController {
     }
 
     /**
+     * 2026-12-03 主计划无原配工单时的可供应库存：M1=SUM(inag008) - M2=SUM(sfakuc016 where 开工更早)。
+     * 请求：{ ent, site, pairs:[{itemno,planStart}] }（planStart=右表预计开工日期 YYYY-MM-DD）
+     * 返回：{ success, list:[{itemno,planStart,availqty}] }，availqty 已按 0 封底。
+     */
+    @PostMapping("/queryAvailableStockByItems")
+    public JSONObject queryAvailableStockByItems(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            String ent = getString(request, "ent");
+            if (isBlank(ent)) ent = "60";
+            String site = getString(request, "site");
+            if (isBlank(site)) site = "NBYL";
+            List<Map<String, Object>> pairs = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            Object raw = request.get("pairs");
+            if (raw instanceof List) {
+                for (Object o : (List<?>) raw) {
+                    if (!(o instanceof Map)) continue;
+                    String item = getString((Map<String, Object>) o, "itemno");
+                    String date = getString((Map<String, Object>) o, "planStart");
+                    if (item.isEmpty() || date.length() < 10) continue;
+                    String key = item + "||" + date.substring(0, 10);
+                    if (!seen.add(key) || pairs.size() >= 500) continue;
+                    Map<String, Object> one = new LinkedHashMap<>();
+                    one.put("itemno", item);
+                    one.put("planStart", date.substring(0, 10));
+                    pairs.add(one);
+                }
+            }
+            Map<String, Object> qp = new HashMap<>();
+            qp.put("ent", ent);
+            qp.put("site", site);
+            qp.put("pairs", pairs);
+            for (int i = 0; i < pairs.size(); i++) {
+                qp.put("item" + i, pairs.get(i).get("itemno"));
+                qp.put("date" + i, pairs.get(i).get("planStart"));
+            }
+            // 2026-12-03 Oracle 返回的列别名是大写，统一转成前端/Worker 使用的小写键，
+            // 否则前端读 it.itemno/it.availqty 全为 undefined，可供应库存永远配不上。
+            List<Map<String, Object>> stockList = new ArrayList<>();
+            if (!pairs.isEmpty()) {
+                for (Map<String, Object> r : sfaaMapper.queryAvailableStockByItems(qp)) {
+                    Map<String, Object> n = new LinkedHashMap<>();
+                    n.put("itemno", nvl(getValueIgnoreCase(r, "itemno")));
+                    n.put("planStart", nvl(getValueIgnoreCase(r, "planStart")));
+                    n.put("availqty", nvl(getValueIgnoreCase(r, "availqty")));
+                    stockList.add(n);
+                }
+            }
+            result.set("success", true);
+            result.set("list", stockList);
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", "查询可供应库存失败：" + e.getMessage());
+        }
+        return result;
+    }
+
+    /**
      * 自动计算物料齐套性：取「按订单批次管控」物料的品名关键字（imaduc_t.imaduc001）。
      * 2026-11-24 需求：品名含不干胶/外箱/外盖/彩盒等关键字的包装物料是专单专用库存，
      * 检查库存时只能用批次号里订单号与右表该行订单号一致的批次。关键字由业务在 imaduc_t 维护，
@@ -4401,6 +5244,7 @@ public class  IndexController {
     public JSON saveMaterialPlan(@RequestBody Map<String, Object> request) {
         JSONObject result = new JSONObject();
         int insertCount = 0, updateCount = 0, skipCount = 0, deleteCount = 0;
+        final long saveT0 = System.currentTimeMillis();
         try {
             detectSfakuc020();   // 探测 sfakuc020 列是否存在，决定 INSERT/UPDATE 是否引用该列
             detectSfakuc021();   // 探测 sfakuc021（库存总数量）列是否存在，决定 INSERT/UPDATE 是否写入
@@ -4534,10 +5378,11 @@ public class  IndexController {
                         ins.put("userid", upd.get("userid"));         // 创建人账号（INSERT 写 sfakuccrtid）
                         ins.put("sfakucstus", upd.get("sfakucstus"));   // 审核码（漏拷会导致写库恒为 N）
                         if (skipExistCheck) {
-                            // 【性能】自动计算保存：攒够 100 行用 INSERT ALL 一次写入，
-                            // 避免逐行 INSERT 的网络往返（1000+ 行逐行 insert 实测约 44s）
+                            // 【性能】自动计算保存：攒够 500 行用 INSERT ALL + APPEND 直路径一次写入，
+                            // 减少往返与 redo；每批独立事务提交（规避直路径插入的 ORA-12838）。
+                            // 阈值与前端 saveAllInBatches 的 batchSize 保持一致，保证一次请求只提交一次。
                             pendingInserts.add(ins);
-                            if (pendingInserts.size() >= 100) {
+                            if (pendingInserts.size() >= 500) {
                                 int[] flushed = flushSfakucInserts(pendingInserts);
                                 insertCount += flushed[0];
                                 updateCount += flushed[1];
@@ -4619,11 +5464,16 @@ public class  IndexController {
             result.set("deleteCount", deleteCount);
             result.set("logCount", logCount);
             result.set("logFailCount", logFailCount);
+            System.out.println("[saveMaterialPlan] OK ent=" + ent + " site=" + site
+                    + " skipExistCheck=" + skipExistCheck
+                    + " insert=" + insertCount + " update=" + updateCount + " skip=" + skipCount + " delete=" + deleteCount
+                    + " cost=" + (System.currentTimeMillis() - saveT0) + "ms");
         } catch (Exception e) {
             result.set("success", false);
             result.set("message", e.getMessage());
             result.set("cause", e.getCause() != null ? e.getCause().getMessage() : "");
             e.printStackTrace();
+            System.out.println("[saveMaterialPlan] FAIL cost=" + (System.currentTimeMillis() - saveT0) + "ms msg=" + e.getMessage());
         }
         return result;
     }
@@ -4639,24 +5489,42 @@ public class  IndexController {
         if (batch == null || batch.isEmpty()) return new int[]{0, 0, 0};
         List<Map<String, Object>> rows = new ArrayList<>(batch);
         batch.clear();
+
+        // 每批一个独立事务（REQUIRES_NEW）：INSERT-SELECT 用了 APPEND 直路径插入，
+        // Oracle 要求直路径插入后同一事务内不能再 DML 该表（ORA-12838），故逐批提交隔离。
+        TransactionTemplate tt = new TransactionTemplate(secondTransactionManager);
+        tt.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
         try {
             Map<String, Object> params = new HashMap<>();
             params.put("list", rows);
-            dsdataMapper.insertSfakucBatch(params);
+            long bt = System.currentTimeMillis();
+            tt.execute(status -> {
+                dsdataMapper.insertSfakucBatch(params);
+                return null;
+            });
+            System.out.println("[sfakuc-save] INSERT-SELECT +APPEND size=" + rows.size() + " cost=" + (System.currentTimeMillis() - bt) + "ms");
             return new int[]{rows.size(), 0, 0};
         } catch (Exception ex) {
             String msg = String.valueOf(ex.getMessage());
             boolean uniqueViolation = msg.contains("ORA-00001")
                     || msg.toLowerCase().contains("unique constraint")
                     || ex instanceof org.springframework.dao.DuplicateKeyException;
+            System.out.println("[sfakuc-save] batch FAILED size=" + rows.size() + " uniqueViolation=" + uniqueViolation
+                    + " msg=" + (msg.length() > 400 ? msg.substring(0, 400) : msg));
             if (!uniqueViolation) {
                 if (ex instanceof RuntimeException) throw (RuntimeException) ex;
                 throw new RuntimeException(ex);
             }
         }
+        // 回退：逐行普通 INSERT/UPDATE（无 APPEND），每行独立事务（直路径失败后同事务不能再 DML 该表）
         for (Map<String, Object> row : rows) {
+            final Map<String, Object> r = row;
             try {
-                dsdataMapper.insertSfakuc(row);
+                tt.execute(status -> {
+                    dsdataMapper.insertSfakuc(r);
+                    return null;
+                });
                 ins++;
             } catch (Exception ex) {
                 String msg = String.valueOf(ex.getMessage());
@@ -4669,7 +5537,7 @@ public class  IndexController {
                 }
                 int n = 0;
                 try {
-                    n = dsdataMapper.updateSfakucByPk(row);
+                    n = tt.execute(status -> dsdataMapper.updateSfakucByPk(r));
                 } catch (Exception upEx) {
                     System.out.println("[saveMaterialPlan] 主键冲突转更新失败，跳过本行：" + upEx.getMessage());
                 }
@@ -4739,6 +5607,110 @@ public class  IndexController {
             e.printStackTrace();
         }
         return result;
+    }
+
+    /**
+     * 预算结果档 xmdduc_t 新增列是否已同步到数据库（按数据字典探测一次并缓存）：
+     *   006/007/008 = 计算后的需求/开工/完工日期；
+     *   009 = 最上层品号（BOM 顶层料号，即预测表 xmdcuc001，2026-12-06 新增）。
+     * 用户刚在 T100 字段设计器加列，实测 DSDATA 实表可能还没有；
+     * 与 sfakuc020/021 一样按列探测，未同步的列 INSERT 不引用，避免计算接口 ORA-00904。
+     * 返回值仍是 006/007/008 是否齐备；009 单独缓存到 OrderSqlProvider.XMDDUC_TOP_ITEM_PRESENT。
+     */
+    private static Boolean xmdducCalcDatesPresent = null;
+    private static Boolean xmdducTopItemPresent = null;
+    private static Boolean xmdducDetailMode = null;
+    private boolean detectXmdducExtraColumns() {
+        if (xmdducCalcDatesPresent == null || xmdducTopItemPresent == null || xmdducDetailMode == null) {
+            boolean c6 = false, c7 = false, c8 = false, c9 = false;
+            boolean cDoc = false, c10 = false, c11 = false, c12 = false, c13 = false, c14 = false;
+            // 2026-12-07 字段映射：sfaluc004→xmdduc015、sfaluc005→xmdduc016、建立日期/人员→xmdduccrtdt/crtid
+            boolean c15 = false, c16 = false, cCrtdt = false, cCrtid = false;
+            // 2026-12-07：用户把 xmdducdocno 从主键移除，明细模式只看主键是否含 010（计算序号）
+            boolean pk10 = false;
+            try {
+                // 2026-12-06 坑点：queryPlanColumns 的白名单只含 SFAKUC/SFAHUC，用它探测预算表列恒为 false；
+                // 必须用专门的 queryForecastColumns，否则 xmdduc006~009 明明已同步也不会写。
+                List<Map<String, Object>> cols = dsdataMapper.queryForecastColumns();
+                if (cols != null) {
+                    for (Map<String, Object> m : cols) {
+                        String t = String.valueOf(getValueIgnoreCase(m, "table_name")).toUpperCase();
+                        String c = String.valueOf(getValueIgnoreCase(m, "column_name")).toUpperCase();
+                        if (!"XMDDUC_T".equals(t)) continue;
+                        if ("XMDDUC006".equals(c)) c6 = true;
+                        if ("XMDDUC007".equals(c)) c7 = true;
+                        if ("XMDDUC008".equals(c)) c8 = true;
+                        if ("XMDDUC009".equals(c)) c9 = true;
+                        if ("XMDDUCDOCNO".equals(c)) cDoc = true;
+                        if ("XMDDUC010".equals(c)) c10 = true;
+                        if ("XMDDUC011".equals(c)) c11 = true;
+                        if ("XMDDUC012".equals(c)) c12 = true;
+                        if ("XMDDUC013".equals(c)) c13 = true;
+                        if ("XMDDUC014".equals(c)) c14 = true;
+                        if ("XMDDUC015".equals(c)) c15 = true;
+                        if ("XMDDUC016".equals(c)) c16 = true;
+                        if ("XMDDUCCRTDT".equals(c)) cCrtdt = true;
+                        if ("XMDDUCCRTID".equals(c)) cCrtid = true;
+                    }
+                }
+                // 明细模式必须主键也扩了，否则一个项次写多行会 ORA-00001；未扩键就继续用老口径
+                List<Map<String, Object>> pk = dsdataMapper.queryXmdducPkColumns();
+                if (pk != null) {
+                    for (Map<String, Object> m : pk) {
+                        String c = String.valueOf(getValueIgnoreCase(m, "column_name")).toUpperCase();
+                        if ("XMDDUC010".equals(c)) pk10 = true;
+                    }
+                }
+            } catch (Exception e) {
+                c6 = c7 = c8 = c9 = false;
+                cDoc = c10 = c11 = c12 = c13 = c14 = false;
+                c15 = c16 = cCrtdt = cCrtid = false;
+                pk10 = false;
+            }
+            xmdducCalcDatesPresent = c6 && c7 && c8;
+            xmdducTopItemPresent = c9;
+            // 2026-12-07：明细查询 SELECT 会用 006/007/008；主键已改为 9 列（去掉 docno，保留 010），
+            // 只要求 010 在主键中即可，否则每次重算多行会撞主键 ORA-00001。
+            // 2026-12-07：明细模式只要求 010~014 + 主键含 010；015/016/crtdt/crtid 是可选增强列。
+            // 坑点：若把 015/016 当硬条件，新列未同步时明细模式关闭会走老口径 INSERT（只写 001~009），
+            // 而主键含 011 会直接 ORA-01400。缺 015/016 时用 xmdducdocno/xmdducseq 映射 sfaluc004/005。
+            xmdducDetailMode = c6 && c7 && c8 && cDoc && c10 && c11 && c12 && c13 && c14 && pk10;
+            OrderSqlProvider.XMDDUC_CALC_DATES_PRESENT = xmdducCalcDatesPresent;
+            OrderSqlProvider.XMDDUC_TOP_ITEM_PRESENT = xmdducTopItemPresent;
+            OrderSqlProvider.XMDDUC_FULL_MAP_PRESENT = c15 && c16 && cCrtdt && cCrtid;
+            OrderSqlProvider.XMDDUC_DETAIL_MODE = xmdducDetailMode;
+            if (!xmdducDetailMode && cDoc && c10 && c11 && c12 && c13 && c14) {
+                System.out.println("[xmdduc_t] 明细列已同步但主键缺 010（计算序号），暂不启用按节点明细；"
+                        + "请 DBA 将主键改为(ent,site,seq,001,003,004,010,011,012)后重启服务");
+            }
+        }
+        return xmdducCalcDatesPresent;
+    }
+
+    /**
+     * 预测表展开行数列 xmdcuc005 是否已同步（2026-12-06 最终口径）。
+     * 该列是 NUMBER(5,0)：计算后回写该预测行实际展开的 sfaluc_t 行数，不再存主件品号字符串。
+     * 按数据字典探测一次并缓存，未同步时查询/回写都不引用该列，避免 ORA-00904。
+     */
+    private static Boolean xmdcucExpandedRowsPresent = null;
+    private boolean detectXmdcucExpandedRows() {
+        if (xmdcucExpandedRowsPresent != null) return xmdcucExpandedRowsPresent;
+        boolean present = false;
+        try {
+            // 2026-12-06 坑点：同 detectXmdducExtraColumns，queryPlanColumns 白名单不含 XMDCUC_T，
+            // 曾导致展开行数明明已同步却被判未同步、回写整段跳过。这里改走预测表专用探测。
+            List<Map<String, Object>> cols = dsdataMapper.queryForecastColumns();
+            if (cols != null) {
+                for (Map<String, Object> m : cols) {
+                    String t = String.valueOf(getValueIgnoreCase(m, "table_name")).toUpperCase();
+                    String c = String.valueOf(getValueIgnoreCase(m, "column_name")).toUpperCase();
+                    if ("XMDCUC_T".equals(t) && "XMDCUC005".equals(c)) { present = true; break; }
+                }
+            }
+        } catch (Exception e) { present = false; }
+        xmdcucExpandedRowsPresent = present;
+        OrderSqlProvider.XMDCUC_EXPANDED_ROWS_PRESENT = present;
+        return present;
     }
 
     /** sfakuc020（是否关联请购单）是否真实存在：按数据字典探测一次并缓存，供 SQL 构造器决定是否引用该列 */
@@ -4907,6 +5879,176 @@ public class  IndexController {
     }
 
     /**
+     * 自制件 / 委外件：批量按 (订单号, 订单序号, 品号) 查对应生产工单，用 ROW_NUMBER 一次算完。
+     * 请求体: { "ent":"60", "site":"NBYL", "keys":[ {"orderno":"..","orderseq":"..","itemno":".."}, ... ] }
+     * 返回: { "success":true, "data":[ {sfaadocno,sfaa012,sfaa050,sfaa020,orderno,orderseq,itemno}, ... ], "total":N }
+     * 用途：自动计算「展开工单单身」阶段替代上千次逐 key 请求（前端按 key 建 Map 回填 subMap）。
+     */
+    @RequestMapping("/querySubWorkOrderBatch")
+    public JSONObject querySubWorkOrderBatch(@RequestBody JSONObject req) {
+        JSONObject result = new JSONObject();
+        try {
+            String ent = req.getStr("ent");
+            if (isBlank(ent)) ent = "60";
+            String site = req.getStr("site");
+            if (isBlank(site)) site = "NBYL";
+            List<Map<String, Object>> keys = new ArrayList<>();
+            Object rawKeys = req.get("keys");
+            if (rawKeys instanceof JSONArray) {
+                for (Object o : (JSONArray) rawKeys) {
+                    if (o instanceof JSONObject) {
+                        JSONObject jo = (JSONObject) o;
+                        Map<String, Object> m = new HashMap<>();
+                        m.put("orderno", jo.getStr("orderno"));
+                        m.put("orderseq", jo.getStr("orderseq"));
+                        m.put("itemno", jo.getStr("itemno"));
+                        keys.add(m);
+                    }
+                }
+            }
+            Map<String, Object> params = new HashMap<>();
+            params.put("ent", ent);
+            params.put("site", site);
+            params.put("keys", keys);
+            long t0 = System.currentTimeMillis();
+            List<Map<String, Object>> rows = dsdataMapper.querySubWorkOrderBatch(params);
+            long dbCost = System.currentTimeMillis() - t0;
+            JSONArray dataList = new JSONArray();
+            if (rows != null) {
+                for (Map<String, Object> row : rows) {
+                    JSONObject item = new JSONObject();
+                    for (Map.Entry<String, Object> e : row.entrySet()) {
+                        item.set(e.getKey().toLowerCase(), e.getValue());
+                    }
+                    dataList.add(item);
+                }
+            }
+            System.out.println("[querySubWorkOrderBatch] keys=" + keys.size()
+                    + " rows=" + (rows == null ? 0 : rows.size()) + " dbCost=" + dbCost + "ms");
+            result.set("success", true);
+            result.set("data", dataList);
+            result.set("total", rows == null ? 0 : rows.size());
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    /**
+     * 采购件：批量按 (订单号, 订单序号) 查该订单项次下全部品号的请购单。
+     * 请求体: { "ent":"60", "site":"NBYL", "keys":[ {"orderno":"..","orderseq":".."}, ... ] }
+     * 返回: { "success":true, "data":[ {orderno,orderseq,itemno,pmdocno,pmseq,reqdate,reqqty,recvqty}, ... ], "total":N }
+     * 用途：自动计算「展开工单单身」阶段替代逐个订单项次请求（前端按 orderno||orderseq||itemno 分组回填）。
+     */
+    @RequestMapping("/queryRequisitionByOrderBatch")
+    public JSONObject queryRequisitionByOrderBatch(@RequestBody JSONObject req) {
+        JSONObject result = new JSONObject();
+        try {
+            String ent = req.getStr("ent");
+            if (isBlank(ent)) ent = "60";
+            String site = req.getStr("site");
+            if (isBlank(site)) site = "NBYL";
+            List<Map<String, Object>> keys = new ArrayList<>();
+            Object rawKeys = req.get("keys");
+            if (rawKeys instanceof JSONArray) {
+                for (Object o : (JSONArray) rawKeys) {
+                    if (o instanceof JSONObject) {
+                        JSONObject jo = (JSONObject) o;
+                        Map<String, Object> m = new HashMap<>();
+                        m.put("orderno", jo.getStr("orderno"));
+                        m.put("orderseq", jo.getStr("orderseq"));
+                        keys.add(m);
+                    }
+                }
+            }
+            Map<String, Object> params = new HashMap<>();
+            params.put("ent", ent);
+            params.put("site", site);
+            params.put("keys", keys);
+            long t0 = System.currentTimeMillis();
+            List<Map<String, Object>> rows = dsdataMapper.queryRequisitionByOrderBatch(params);
+            long dbCost = System.currentTimeMillis() - t0;
+            // SQL 按订单号 IN 取回（命中函数索引），同一订单其它订单序号的行在这里按请求精确过滤
+            if (rows != null && !rows.isEmpty()) {
+                Set<String> wantedKeys = new HashSet<>();
+                for (Map<String, Object> k : keys) {
+                    wantedKeys.add(trimToEmpty(k.get("orderno")) + "||" + trimToEmpty(k.get("orderseq")));
+                }
+                rows.removeIf(r -> !wantedKeys.contains(trimToEmpty(valueIgnoreCase(r, "orderno")) + "||"
+                        + trimToEmpty(valueIgnoreCase(r, "orderseq"))));
+            }
+            // recvqty 已从 SQL 拆出：按去重的 (请购单号,序号) 批量聚合 pmdo015 后合并，
+            // 口径与单条版相关子查询一致（NVL(SUM(pmdo015),0)），避免数千行逐行执行子查询
+            long recvKeys = 0;
+            long recvCost = 0;
+            if (rows != null && !rows.isEmpty()) {
+                List<String> docs = new ArrayList<>();
+                List<String> seqs = new ArrayList<>();
+                Set<String> seenKeys = new HashSet<>();
+                for (Map<String, Object> row : rows) {
+                    String doc = trimToEmpty(valueIgnoreCase(row, "pmdocno"));
+                    String seq = trimToEmpty(valueIgnoreCase(row, "pmseq"));
+                    if (doc.isEmpty()) continue;
+                    if (seenKeys.add(doc + "||" + seq)) {
+                        docs.add(doc);
+                        seqs.add(seq);
+                    }
+                }
+                recvKeys = docs.size();
+                long rt0 = System.currentTimeMillis();
+                Map<String, Object> recvMap = new HashMap<>();
+                final int RK_BATCH = 200;
+                for (int from = 0; from < docs.size(); from += RK_BATCH) {
+                    int to = Math.min(from + RK_BATCH, docs.size());
+                    Map<String, Object> p = new HashMap<>();
+                    p.put("ent", ent);
+                    p.put("keyCount", to - from);
+                    for (int i = from; i < to; i++) {
+                        p.put("k" + (i - from) + "doc", docs.get(i));
+                        p.put("k" + (i - from) + "seq", seqs.get(i));
+                    }
+                    List<Map<String, Object>> recvRows = dsdataMapper.queryRecvQtyByKeys(p);
+                    if (recvRows != null) {
+                        for (Map<String, Object> r : recvRows) {
+                            recvMap.put(trimToEmpty(valueIgnoreCase(r, "pmdocno")) + "||"
+                                    + trimToEmpty(valueIgnoreCase(r, "pmseq")), valueIgnoreCase(r, "recvqty"));
+                        }
+                    }
+                }
+                for (Map<String, Object> row : rows) {
+                    Object v = recvMap.get(trimToEmpty(valueIgnoreCase(row, "pmdocno")) + "||"
+                            + trimToEmpty(valueIgnoreCase(row, "pmseq")));
+                    row.put("recvqty", v == null ? 0 : v);
+                }
+                recvCost = System.currentTimeMillis() - rt0;
+            }
+            JSONArray dataList = new JSONArray();
+            if (rows != null) {
+                for (Map<String, Object> row : rows) {
+                    JSONObject item = new JSONObject();
+                    for (Map.Entry<String, Object> e : row.entrySet()) {
+                        item.set(e.getKey().toLowerCase(), e.getValue());
+                    }
+                    dataList.add(item);
+                }
+            }
+            System.out.println("[queryRequisitionByOrderBatch] keys=" + keys.size()
+                    + " rows=" + (rows == null ? 0 : rows.size()) + " dbCost=" + dbCost + "ms"
+                    + " recvKeys=" + recvKeys + " recvCost=" + recvCost + "ms");
+            result.set("success", true);
+            result.set("data", dataList);
+            result.set("total", rows == null ? 0 : rows.size());
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    /**
      * 自动计算齐套性：把每个工单的最小成套数回写到 sfahuc_t.sfahuc017。
      * 入参 { ent, site, list:[{ workOrderNo, kits }] }；返回 { success, updated }
      */
@@ -4921,13 +6063,26 @@ public class  IndexController {
             if (isBlank(site)) site = "NBYL";
             List<Map<String, Object>> list = (List<Map<String, Object>>) request.get("list");
             int updated = 0;
-            if (list != null) {
+            if (list != null && !list.isEmpty()) {
+                // 【性能】原实现每张工单一条 UPDATE，且 WHERE 的 TRIM(sfahuc001) 只能全表扫，
+                // 几十~几百张工单会放大成大量全表扫描。改为一次批量 CASE 更新，全表只扫一次。
+                // 同一工单号重复出现时以最后一条为准（与逐条顺序更新的结果一致）。
+                Map<String, String> kitsByWo = new LinkedHashMap<>();
                 for (Map<String, Object> item : list) {
                     String wo = getString(item, "workOrderNo");
-                    String kits = getString(item, "kits");
                     if (isBlank(wo)) continue;
-                    updated += sfahucMapper.updateSfahucKits(ent.trim(), site.trim(),
-                            wo.trim(), kits == null ? "" : kits.trim());
+                    String kits = getString(item, "kits");
+                    kitsByWo.put(wo.trim(), kits == null ? "" : kits.trim());
+                }
+                if (!kitsByWo.isEmpty()) {
+                    List<Map<String, Object>> params = new ArrayList<>(kitsByWo.size());
+                    for (Map.Entry<String, String> e : kitsByWo.entrySet()) {
+                        Map<String, Object> p = new HashMap<>(2);
+                        p.put("workOrderNo", e.getKey());
+                        p.put("kits", e.getValue());
+                        params.add(p);
+                    }
+                    updated = sfahucMapper.updateSfahucKitsBatch(ent.trim(), site.trim(), params);
                 }
             }
             result.set("success", true);
@@ -5227,6 +6382,8 @@ public class  IndexController {
                     root.set("订单号", orderDocNo);
                     root.set("订单序号", orderSeq);
                     root.set("订单品号", actualOrderItem);
+                    // 2026-12-06 右表「最上层品号」列：根节点本身即最上层，对应 xmdduc_t.xmdduc009
+                    root.set("xmdduc009", actualOrderItem);
                     root.set("imaf013", rootIm013);
                     root.set("imaal003", rootImaal003);
                     root.set("imaal004", rootImaal004);
@@ -5268,7 +6425,7 @@ public class  IndexController {
                             BigDecimal.ONE, orderQty, children, mergedFlat, 2, new HashSet<>(),
                             sfaaIndex, qgdIndex, ypgdsByItem, imaf013, xFlag, lang,
                             rootDates == null ? "" : rootDates[0], rootDates == null ? "" : rootDates[1],
-                            rootDates == null ? "" : rootDates[2], bomStats, bomCache);
+                            rootDates == null ? "" : rootDates[2], rootIm035, rootIm035Name, bomStats, bomCache);
                     tExpandMs += (System.nanoTime() - _tm) / 1_000_000;
                 }
             }
@@ -5793,7 +6950,11 @@ public class  IndexController {
                                Map<String, List<Map<String, Object>>> sfaaIndex,
                                Map<String, List<Map<String, Object>>> qgdIndex,
                                Map<String, BigDecimal> ypgdsByItem, String imaf013, String xFlag, String lang,
-                               String inh019, String inh020, String inhDocno, long[] bomStats,
+                               String inh019, String inh020, String inhDocno,
+                               // 2026-12-06 用户口径：采购件成本中心取上阶品号的 imae035。
+                               // 递归携带「当前父件的有效成本中心」，虚拟件隐藏提升时继续向上追溯最近非空值；
+                               // 不额外查库，沿用递归参数传递（与日期/工单号继承同款）。
+                               String inhCc, String inhCcName, long[] bomStats,
                                Map<String, List<Map<String, Object>>> bomCache) {
         if (path.contains(parentItem)) return;
         path.add(parentItem);
@@ -5823,8 +6984,22 @@ public class  IndexController {
         for (Map<String, Object> child : childRows) {
             String childItem = stringValueIgnoreCase(child, "bmba003");
             String childUnit = stringValueIgnoreCase(child, "bmba010");
+            // 2026-12-07：右表「单位」列取品号主档 imaa006（queryBomChildren 以 unit 别名带出），
+            // 与 BOM 用量单位 bmba010 是两个不同字段，不要混用
+            String childUnitImaa = stringValueIgnoreCase(child, "unit");
             String childSeq = stringValueIgnoreCase(child, "bmba009");
             String parentNo = stringValueIgnoreCase(child, "bmba001");
+            // 2026-12-06：采购件自身 imae035 通常为空，右表成本中心要显示「上阶品号」的成本中心
+            String childIm013 = stringValueIgnoreCase(child, "imaf013");
+            String childCc = stringValueIgnoreCase(child, "imae035");
+            String childCcName = stringValueIgnoreCase(child, "imae035Name");
+            boolean purchaseChild = "1".equals(childIm013);
+            // 采购件直接取递归传入的父件成本中心；自制/委外取自身，自身为空时向上兜底
+            String nodeCc = purchaseChild ? inhCc : (isBlank(childCc) ? inhCc : childCc);
+            String nodeCcName = purchaseChild ? inhCcName : (isBlank(childCcName) ? inhCcName : childCcName);
+            // 下传用「子件自身成本中心优先、为空则继续继承」，虚拟件隐藏提升时也能追溯最近非空上阶
+            String nextCc = isBlank(childCc) ? inhCc : childCc;
+            String nextCcName = isBlank(childCcName) ? inhCcName : childCcName;
             BigDecimal bmba011 = toBigDecimal(getValueIgnoreCase(child, "bmba011"));
             BigDecimal bmba012 = toBigDecimal(getValueIgnoreCase(child, "bmba012"));
             BigDecimal bmbb011 = toBigDecimal(getValueIgnoreCase(child, "bmbb011"));
@@ -5861,7 +7036,7 @@ public class  IndexController {
                 // 虚拟件不生成节点：继承日期原样透传（虚拟件只是编号，日期继续追溯到其上阶）
                 expandBomTree(ent, site, docNo, seq, shipDate, rootItem, childItem, actualQty, orderQty,
                         children, flat, level, path, sfaaIndex, qgdIndex, ypgdsByItem, imaf013, xFlag, lang,
-                        inh019, inh020, inhDocno, bomStats, bomCache);
+                        inh019, inh020, inhDocno, nextCc, nextCcName, bomStats, bomCache);
                 continue;
             }
 
@@ -5869,6 +7044,8 @@ public class  IndexController {
             node.set("订单号", docNo);
             node.set("订单序号", seq);
             node.set("订单品号", rootItem);
+            // 2026-12-06 右表「最上层品号」列：与 xmdduc009 同口径，取 BOM 根品号（预测表料号）
+            node.set("xmdduc009", rootItem);
             node.set("bmba001", parentNo);
             node.set("bmba009", childSeq);
             node.set("bmba003", childItem);
@@ -5876,6 +7053,8 @@ public class  IndexController {
             node.set("bmba010", childUnit);
             node.set("实际用量", actualQty);
             node.set("订单需求用量", demandQty);
+            // 2026-12-07：右表「单位」列 = 品号主档 imaa006（由 queryBomChildren 带出）
+            node.set("unit", childUnitImaa);
             node.set("level", level);
             // 补货策略（自制件/采购件等）
             node.set("imaf013", stringValueIgnoreCase(child, "imaf013"));
@@ -5883,13 +7062,20 @@ public class  IndexController {
             node.set("imaal003", stringValueIgnoreCase(child, "imaal003"));
             node.set("imaal004", stringValueIgnoreCase(child, "imaal004"));
             node.set("xmdd011", shipDate);
-            node.set("imae035", stringValueIgnoreCase(child, "imae035"));
-            node.set("imae035Name", stringValueIgnoreCase(child, "imae035Name"));
+            // 2026-12-06：采购件成本中心取上阶品号（递归传入的父件有效成本中心），解决右表采购件该列空白
+            node.set("imae035", nodeCc);
+            node.set("imae035Name", nodeCcName);
             // 虚拟件标志（'X' = 虚拟件）
             node.set("imaa004", imaa004);
             // 关联工单（按生产料号 sfaa010 = 元件品号 bmba003 匹配）；采购件优先取请购/采购关联
-            String childIm013 = stringValueIgnoreCase(child, "imaf013");
             attachSfaaInfo(node, sfaaIndex, qgdIndex, childItem);
+            // 2026-12-06 用户口径：右表「成本中心」列是 sfaa068（工单成本中心），采购件本身没有工单→空白。
+            // 为空时用上阶品号的默认成本中心 imae035（递归继承值）兜底；已有请购/工单带出的成本中心不覆盖。
+            // 例：30101002(采购件) 上阶 22105300902 的 imae035=A10，右表该行显示 A10。
+            if (purchaseChild && isBlank(node.getStr("sfaa068"))) {
+                node.set("sfaa068", nodeCc);
+                node.set("ooefl003", nodeCcName);
+            }
             // 采购件的 sfaa019/sfaa020 改为继承「最近非采购上阶」的工单日期：
             // 采购件由直接上阶自制件展开得到，其需求期间即上阶工单的开完工期间；
             // 上阶为虚拟件时由递归参数向上追溯；上阶无工单时继承值不变继续向上找；
@@ -5918,8 +7104,13 @@ public class  IndexController {
                     bomQty, childUnit, actualQty, demandQty, level, shipDate);
             // 关键：imaf013 必须先写入 —— attachSfaaInfo 靠它判断「采购件走请购/采购关联」，
             // 若在其之后才 set，attachSfaaInfo 读到 null 会退回工单关联，采购件就取不到请购数据
-            flatNode.set("imaf013", stringValueIgnoreCase(child, "imaf013"));
+            flatNode.set("imaf013", childIm013);
             attachSfaaInfo(flatNode, sfaaIndex, qgdIndex, childItem);
+            // 2026-12-06 与树节点同口径：采购件成本中心列(sfaa068)为空时取上阶品号 imae035
+            if (purchaseChild && isBlank(flatNode.getStr("sfaa068"))) {
+                flatNode.set("sfaa068", nodeCc);
+                flatNode.set("ooefl003", nodeCcName);
+            }
             if ("1".equals(childIm013)) {
                 flatNode.set("pmdbdocno", flatNode.getStr("sfaadocno"));  // 请购单号（覆盖前暂存值）
                 flatNode.set("pmdb030", flatNode.getStr("sfaa019"));  // 请购单需求日期（覆盖前暂存值）
@@ -5934,8 +7125,11 @@ public class  IndexController {
             attachDdkpsj(flatNode, demandQty, ypgdsByItem, childItem);
             flatNode.set("imaal003", stringValueIgnoreCase(child, "imaal003"));
             flatNode.set("imaal004", stringValueIgnoreCase(child, "imaal004"));
-            flatNode.set("imae035", stringValueIgnoreCase(child, "imae035"));
-            flatNode.set("imae035Name", stringValueIgnoreCase(child, "imae035Name"));
+            // 2026-12-07：与树节点同口径，平铺行「单位」列取品号主档 imaa006
+            flatNode.set("unit", childUnitImaa);
+            // 2026-12-06：与树节点同口径，采购件成本中心取上阶品号的 imae035
+            flatNode.set("imae035", nodeCc);
+            flatNode.set("imae035Name", nodeCcName);
             flatNode.set("imaa004", imaa004);
             flat.add(flatNode);
 
@@ -5954,7 +7148,7 @@ public class  IndexController {
                 }
                 expandBomTree(ent, site, docNo, seq, shipDate, rootItem, childItem, actualQty, orderQty,
                         subChildren, flat, level + 1, path, sfaaIndex, qgdIndex, ypgdsByItem, imaf013, xFlag, lang,
-                        next019, next020, nextDocno, bomStats, bomCache);
+                        next019, next020, nextDocno, nextCc, nextCcName, bomStats, bomCache);
             }
         }
 
@@ -6053,6 +7247,9 @@ public class  IndexController {
         row.set("订单号", docNo);
         row.set("订单序号", seq);
         row.set("订单品号", rootItem);
+        // 2026-12-06：右表「最上层品号」列（对应预算结果档 xmdduc_t.xmdduc009）。
+        // 口径与计算写入一致：取根节点品号 = 预测表对应料号 xmdcuc001，不是本行品号。
+        row.set("xmdduc009", rootItem);
         row.set("bmba001", parentNo);
         row.set("bmba009", bomSeq);
         row.set("bmba003", item);
@@ -7479,8 +8676,283 @@ public class  IndexController {
         return result;
     }
 
+    // ========== 2026-12-01 P0-2 批量展开性能优化：批量查询关联工单 & 候选工单 ==========
+
     /**
-     * 按订单行查询已排工单数量：用于判断订单行是否已排完
+     * 批量关联工单（2026-12-01 P0-2）：按多组 (sfaa010, sfaa022, sfaa023) 一次批量查询 sfaa_t，
+     * 返回按 key 分组的关联工单列表。替代前端逐 key N 次串行调用 /queryWorkOrderBySource。
+     * 请求体 JSON：
+     * {
+     *     "sfaaent": "60",
+     *     "sfaasite": "NBYL",
+     *     "sfaastus": "M,F,N,C",    // 可选，逗号分隔
+     *     "keys": [                  // 每组 3 字段，建议 ≤200
+     *         { "sfaa010": "品号", "sfaa022": "来源单号", "sfaa023": "来源序号" },
+     *         ...
+     *     ]
+     * }
+     * 返回：success、data [{ sfaa010, sfaa022, sfaa023, master: [...] }]
+     */
+    @PostMapping("/batchQueryWorkOrderBySource")
+    public JSONObject batchQueryWorkOrderBySource(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            String sfaaent = getString(request, "sfaaent");
+            if (isBlank(sfaaent)) sfaaent = "60";
+            String sfaasite = getString(request, "sfaasite");
+            if (isBlank(sfaasite)) sfaasite = "NBYL";
+            String sfaastus = getString(request, "sfaastus");
+
+            // 解析 keys
+            Object rawKeys = request.get("keys");
+            List<Map<String, Object>> keys = new ArrayList<>();
+            if (rawKeys instanceof List) {
+                for (Object o : (List<?>) rawKeys) {
+                    if (o instanceof Map) keys.add((Map<String, Object>) o);
+                }
+            }
+            if (keys.isEmpty()) {
+                result.set("success", true);
+                result.set("data", new JSONArray());
+                return result;
+            }
+
+            // 展开为 k0item/k0doc/k0seq... 占位符
+            Map<String, Object> params = new HashMap<>();
+            params.put("ent", sfaaent);
+            params.put("site", sfaasite);
+            if (!isBlank(sfaastus)) params.put("sfaastus", sfaastus);
+            params.put("keyCount", keys.size());
+            for (int i = 0; i < keys.size(); i++) {
+                Map<String, Object> k = keys.get(i);
+                params.put("k" + i + "item", stringValueIgnoreCase(k, "sfaa010"));
+                params.put("k" + i + "doc", stringValueIgnoreCase(k, "sfaa022"));
+                params.put("k" + i + "seq", stringValueIgnoreCase(k, "sfaa023"));
+            }
+
+            List<Map<String, Object>> rows = sfaaMapper.listBySourceOrderItemBatch(params);
+
+            // 按 (sfaa010, sfaa022, sfaa023) 分组
+            Map<String, List<Map<String, Object>>> bucket = new LinkedHashMap<>();
+            // 先为每组 key 建一个空 bucket（即使没匹配到也要返回空数组，保持 key 结构一致）
+            for (Map<String, Object> k : keys) {
+                String bucketKey = stringValueIgnoreCase(k, "sfaa010") + "||"
+                        + stringValueIgnoreCase(k, "sfaa022") + "||"
+                        + stringValueIgnoreCase(k, "sfaa023");
+                bucket.put(bucketKey, new ArrayList<>());
+            }
+            if (rows != null) {
+                for (Map<String, Object> row : rows) {
+                    String bk = stringValueIgnoreCase(row, "sfaa010") + "||"
+                            + stringValueIgnoreCase(row, "sfaa022") + "||"
+                            + stringValueIgnoreCase(row, "sfaa023");
+                    bucket.computeIfAbsent(bk, k -> new ArrayList<>()).add(row);
+                }
+            }
+
+            // 组装返回：保持 keys 原始顺序
+            JSONArray out = new JSONArray();
+            for (Map<String, Object> k : keys) {
+                String sfaa010 = stringValueIgnoreCase(k, "sfaa010");
+                String sfaa022 = stringValueIgnoreCase(k, "sfaa022");
+                String sfaa023 = stringValueIgnoreCase(k, "sfaa023");
+                String bucketKey = sfaa010 + "||" + sfaa022 + "||" + sfaa023;
+                JSONArray masterArr = new JSONArray();
+                List<Map<String, Object>> masterRows = bucket.getOrDefault(bucketKey, new ArrayList<>());
+                for (Map<String, Object> row : masterRows) {
+                    JSONObject item = new JSONObject();
+                    item.set("sfaadocno", getValueIgnoreCase(row, "sfaadocno"));
+                    item.set("sfaa010", getValueIgnoreCase(row, "sfaa010"));
+                    item.set("sfaa012", getValueIgnoreCase(row, "sfaa012"));
+                    item.set("kpsl", getValueIgnoreCase(row, "kpsl"));
+                    item.set("sfaa050", getValueIgnoreCase(row, "sfaa050"));
+                    item.set("sfaa068", getValueIgnoreCase(row, "sfaa068"));
+                    item.set("sfaastus", getValueIgnoreCase(row, "sfaastus"));
+                    item.set("sfaa019", formatDate(getValueIgnoreCase(row, "sfaa019")));
+                    item.set("sfaa020", formatDate(getValueIgnoreCase(row, "sfaa020")));
+                    item.set("sfaa022", nvl(getValueIgnoreCase(row, "sfaa022")));
+                    item.set("sfaa023", nvl(getValueIgnoreCase(row, "sfaa023")));
+                    masterArr.add(item);
+                }
+                JSONObject group = new JSONObject();
+                group.set("sfaa010", sfaa010);
+                group.set("sfaa022", sfaa022);
+                group.set("sfaa023", sfaa023);
+                group.set("master", masterArr);
+                out.add(group);
+            }
+
+            result.set("success", true);
+            result.set("data", out);
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            result.set("cause", e.getCause() != null ? e.getCause().getMessage() : "");
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    /**
+     * 批量候选工单（2026-12-01 P0-2）：按品号列表一次批量查询 sfaa_t 候选工单 + 计划档库存兜底，
+     * 返回按品号分组的候选工单列表。替代前端逐品号 N 次串行调用 /querySchedulableWorkOrders。
+     * 请求体 JSON：
+     * {
+     *     "sfaaent": "60",
+     *     "sfaasite": "NBYL",
+     *     "sfaastus": "F,N",       // 可选
+     *     "items": ["品号A", "品号B", ...]   // 去重后的品号列表，建议 ≤200
+     * }
+     * 返回：success、data [{ sfaa010, master: [...] }]   —— 按品号分组
+     */
+    @PostMapping("/batchQuerySchedulableWorkOrders")
+    public JSONObject batchQuerySchedulableWorkOrders(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            String sfaaent = getString(request, "sfaaent");
+            if (isBlank(sfaaent)) sfaaent = "60";
+            String sfaasite = getString(request, "sfaasite");
+            if (isBlank(sfaasite)) sfaasite = "NBYL";
+            String sfaastus = getString(request, "sfaastus");
+
+            // 解析 items
+            Set<String> itemSet = new LinkedHashSet<>();
+            Object rawItems = request.get("items");
+            if (rawItems instanceof List) {
+                for (Object o : (List<?>) rawItems) {
+                    if (o != null) {
+                        String s = String.valueOf(o).trim();
+                        if (!s.isEmpty()) itemSet.add(s);
+                    }
+                }
+            }
+            List<String> items = new ArrayList<>(itemSet);
+            if (items.isEmpty()) {
+                result.set("success", true);
+                result.set("data", new JSONArray());
+                return result;
+            }
+
+            // 主查询：一次 SQL 拉回所有品号的候选工单
+            Map<String, Object> params = new HashMap<>();
+            params.put("ent", sfaaent);
+            params.put("site", sfaasite);
+            if (!isBlank(sfaastus)) params.put("sfaastus", sfaastus);
+            params.put("keyCount", items.size());
+            for (int i = 0; i < items.size(); i++) {
+                params.put("k" + i + "item", items.get(i));
+            }
+
+            List<Map<String, Object>> rows = sfaaMapper.listSchedulableByItemBatch(params);
+
+            // 2026-12-03 批量接口补「来源单号=订单号 && 来源序号=订单序号」的计划档库存行(psph026)。
+            // 单笔接口已有该库存，但批量接口原只查 sfaa_t，导致批处理第3步拿不到来源库存；这里按品号+订单键补查。
+            List<Map<String, Object>> sourceStockRows = new ArrayList<>();
+            Object rawStockKeys = request.get("stockKeys");
+            if (rawStockKeys instanceof List) {
+                Set<String> seenKey = new HashSet<>();
+                Set<String> seenStock = new HashSet<>();
+                for (Object o : (List<?>) rawStockKeys) {
+                    if (!(o instanceof Map)) continue;
+                    Map<String, Object> k = (Map<String, Object>) o;
+                    String item = getString(k, "itemNo");
+                    if (isBlank(item)) item = getString(k, "sfaa010");
+                    String orderNo = getString(k, "orderNo");
+                    if (isBlank(orderNo)) orderNo = getString(k, "sfaa022");
+                    String seq = getString(k, "seq");
+                    if (isBlank(seq)) seq = getString(k, "sfaa023");
+                    if (isBlank(item) || isBlank(orderNo) || sourceStockRows.size() >= 500) continue;
+                    String pk = item + "||" + orderNo + "||" + seq;
+                    if (!seenKey.add(pk)) continue;
+                    Map<String, Object> pNo = new HashMap<>();
+                    pNo.put("ent", sfaaent);
+                    pNo.put("site", sfaasite);
+                    String planNo = sfaaMapper.latestPlanNo(pNo);
+                    if (isBlank(planNo)) continue;
+                    Map<String, Object> pStock = new HashMap<>();
+                    pStock.put("ent", sfaaent);
+                    pStock.put("site", sfaasite);
+                    pStock.put("sfaa010", item);
+                    pStock.put("planNo", planNo);
+                    pStock.put("sfaa022", orderNo);
+                    pStock.put("sfaa023", seq);
+                    for (Map<String, Object> r : sfaaMapper.planWorkOrderNos(pStock)) {
+                        if (!"库存".equals(stringValueIgnoreCase(r, "工单号").trim())) continue;
+                        String qty = nvl(getValueIgnoreCase(r, "可供给数量"));
+                        if (!seenStock.add(pk + "||" + qty)) continue;
+                        Map<String, Object> inv = new LinkedHashMap<>();
+                        inv.put("sfaa010", item);
+                        inv.put("sfaadocno", "库存");
+                        inv.put("sfaa012", "");
+                        inv.put("kpsl", qty);
+                        inv.put("sfaa050", "");
+                        inv.put("sfaa068", "");
+                        inv.put("sfaastus", "");
+                        inv.put("sfaa019", "");
+                        inv.put("sfaa020", "");
+                        inv.put("sfaa022", orderNo);
+                        inv.put("sfaa023", seq);
+                        inv.put("row_flag", 1);
+                        sourceStockRows.add(inv);
+                    }
+                }
+            }
+
+            // 按品号分组
+            Map<String, List<Map<String, Object>>> byItem = new LinkedHashMap<>();
+            for (String it : items) byItem.put(it, new ArrayList<>());
+            if (rows != null) {
+                for (Map<String, Object> row : rows) {
+                    String it = stringValueIgnoreCase(row, "sfaa010");
+                    if (!isBlank(it)) byItem.computeIfAbsent(it, k -> new ArrayList<>()).add(row);
+                }
+            }
+            // 来源匹配库存放在候选最前，后续按 row_flag + 来源一致性排序
+            for (Map<String, Object> inv : sourceStockRows) {
+                String it = stringValueIgnoreCase(inv, "sfaa010");
+                if (!isBlank(it)) byItem.computeIfAbsent(it, k -> new ArrayList<>()).add(0, inv);
+            }
+
+            // 组装返回
+            JSONArray out = new JSONArray();
+            for (String it : items) {
+                JSONArray masterArr = new JSONArray();
+                List<Map<String, Object>> list = byItem.getOrDefault(it, new ArrayList<>());
+                for (Map<String, Object> row : list) {
+                    JSONObject item = new JSONObject();
+                    item.set("sfaadocno", getValueIgnoreCase(row, "sfaadocno"));
+                    item.set("sfaa010", getValueIgnoreCase(row, "sfaa010"));
+                    item.set("sfaa012", getValueIgnoreCase(row, "sfaa012"));
+                    item.set("kpsl", getValueIgnoreCase(row, "kpsl"));
+                    item.set("sfaa050", getValueIgnoreCase(row, "sfaa050"));
+                    item.set("sfaa068", getValueIgnoreCase(row, "sfaa068"));
+                    item.set("sfaastus", getValueIgnoreCase(row, "sfaastus"));
+                    item.set("sfaa019", formatDate(getValueIgnoreCase(row, "sfaa019")));
+                    item.set("sfaa020", formatDate(getValueIgnoreCase(row, "sfaa020")));
+                    item.set("sfaa022", nvl(getValueIgnoreCase(row, "sfaa022")));
+                    item.set("sfaa023", nvl(getValueIgnoreCase(row, "sfaa023")));
+                    item.set("xmdd005", getValueIgnoreCase(row, "xmdd005"));
+                    item.set("row_flag", nvl(getValueIgnoreCase(row, "row_flag")));
+                    masterArr.add(item);
+                }
+                JSONObject group = new JSONObject();
+                group.set("sfaa010", it);
+                group.set("master", masterArr);
+                out.add(group);
+            }
+
+            result.set("success", true);
+            result.set("data", out);
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            result.set("cause", e.getCause() != null ? e.getCause().getMessage() : "");
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    /**
      * 前端 POST /queryOrderScheduledQty
      * 请求体 JSON 示例：
      * {
@@ -8071,10 +9543,10 @@ public class  IndexController {
     }
 
     /**
-     * 库存行（工单号='库存'）齐套结果回写 sfahuc_t：
+     * 库存行（工单号='库存' / '可供应库存'）齐套结果回写 sfahuc_t：
      * 入参 { ent, site, rows:[{ orderNo, orderSeq, itemNo, kitQty, kitFlag }] }
-     * 按 订单号+订单序号+品号+工单号='库存' 定位，写 sfahuc018/019/020/021/024。
-     * 库存行没有真实工单号，不能走 saveWorkOrderKits（那是按工单号回写 sfahuc017）。
+     * 按 订单号+订单序号+品号+工单号 IN 两类 定位，写 sfahuc018/019/020/021/024。
+     * 两类都没有真实工单号，不能走 saveWorkOrderKits（那是按工单号回写 sfahuc017）。
      */
     @PostMapping("/updateStockRowKits")
     @Transactional("secondTransactionManager")
@@ -8391,7 +9863,13 @@ public class  IndexController {
             }
             for (Map.Entry<String, Map<String, Object>> e : dbByKey.entrySet()) {
                 if (!keep.contains(e.getKey())) {
-                    deleteCount += dsdataMapper.deleteGzypucByPk(e.getValue());
+                    // Oracle 查回的 Map 键是大写（GZPYPUCLD 等），而 deleteByPk 的占位符是小写；
+                    // 必须重新拼小写键，否则 5 个条件都绑定 null，WHERE ... = NULL 永远删不到行。
+                    Map<String, Object> pk = new HashMap<>();
+                    for (String col : new String[]{"gzypucld", "gzypuc001", "gzypucent", "gzypuc002", "gzypuc003"}) {
+                        pk.put(col, getValueIgnoreCase(e.getValue(), col));
+                    }
+                    deleteCount += dsdataMapper.deleteGzypucByPk(pk);
                 }
             }
 
@@ -8652,6 +10130,421 @@ public class  IndexController {
         try {
             Map<String, Object> p = buildOolfucParams(request, false);
             int deleted = dsdataMapper.deleteOolfucByPk(p);
+            result.set("success", true);
+            result.set("deleteCount", deleted);
+            if (deleted == 0) result.set("message", "记录不存在或已被其他账号删除");
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+        }
+        return result;
+    }
+
+    // ==================== 系统设置 > 成本中心前置日期设置（ooemuc_t） ====================
+
+    /**
+     * 成本中心前置日期设置 - 列表
+     * 前端 POST /queryOoemuc
+     * 请求：{ token, ent(默认60), site(默认NBYL), keyword(成本中心/名称/策略模糊), costCenter, strategy }
+     * 返回：{ success, list:[{ent,site,costCenter,costCenterName,leadDays,strategy,reserveDays,seq}], total }
+     * 列表按项次(seq=ooemuc005)数值升序，空项次排最后。
+     */
+    @PostMapping("/queryOoemuc")
+    public JSONObject queryOoemuc(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            Map<String, Object> p = new HashMap<>();
+            p.put("ent", defaultIfBlank(getString(request, "ent"), "60"));
+            p.put("site", defaultIfBlank(getString(request, "site"), "NBYL"));
+            p.put("keyword", getString(request, "keyword"));
+            p.put("costCenter", getString(request, "costCenter"));
+            p.put("strategy", getString(request, "strategy"));
+
+            List<Map<String, Object>> rows = dsdataMapper.queryOoemuc(p);
+            JSONArray list = new JSONArray();
+            if (rows != null) {
+                for (Map<String, Object> row : rows) {
+                    JSONObject item = new JSONObject();
+                    item.set("ent", nvl(getValueIgnoreCase(row, "ent")));
+                    item.set("site", nvl(getValueIgnoreCase(row, "site")));
+                    item.set("costCenter", nvl(getValueIgnoreCase(row, "costCenter")));
+                    item.set("costCenterName", nvl(getValueIgnoreCase(row, "costCenterName")));
+                    Object days = getValueIgnoreCase(row, "leadDays");
+                    item.set("leadDays", days == null ? 0 : days);
+                    item.set("strategy", nvl(getValueIgnoreCase(row, "strategy")));
+                    Object reserve = getValueIgnoreCase(row, "reserveDays");
+                    item.set("reserveDays", reserve == null ? 0 : reserve);
+                    Object seq = getValueIgnoreCase(row, "seq");
+                    item.set("seq", seq == null ? 0 : seq);
+                    list.add(item);
+                }
+            }
+            result.set("success", true);
+            result.set("list", list);
+            result.set("total", list.size());
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    /** 成本中心前置日期设置：校验 ent/site/成本中心/前置天数/补货策略/预留天数/项次，needOld=编辑时带旧键 */
+    private Map<String, Object> buildOoemucParams(Map<String, Object> request, boolean needOld) {
+        String ent = defaultIfBlank(getString(request, "ent"), "60");
+        String site = defaultIfBlank(getString(request, "site"), "NBYL");
+        String costCenter = getString(request, "costCenter");
+        String strategy = getString(request, "strategy");
+        Object leadObj = getValueIgnoreCase(request, "leadDays");
+        if (isBlank(costCenter) || isBlank(strategy) || leadObj == null || isBlank(leadObj)) {
+            throw new IllegalArgumentException("成本中心、前置天数与补货策略都不能为空");
+        }
+        costCenter = costCenter.trim();
+        strategy = strategy.trim();
+        if (costCenter.length() > 10 || strategy.length() > 10 || site.trim().length() > 10) {
+            throw new IllegalArgumentException("成本中心/补货策略/据点超出字段长度");
+        }
+        int leadDays;
+        try {
+            leadDays = Integer.parseInt(String.valueOf(leadObj).trim());
+        } catch (Exception e) {
+            throw new IllegalArgumentException("前置天数必须是整数");
+        }
+        if (leadDays < 0 || leadDays > 99999) {
+            throw new IllegalArgumentException("前置天数必须在 0 ~ 99999 之间");
+        }
+        // 预留天数(ooemuc004)在库里可空，未传时按 0 处理，兼容已有数据
+        int reserveDays = 0;
+        Object reserveObj = getValueIgnoreCase(request, "reserveDays");
+        if (!isBlank(reserveObj)) {
+            try {
+                reserveDays = Integer.parseInt(String.valueOf(reserveObj).trim());
+            } catch (Exception e) {
+                throw new IllegalArgumentException("预留天数必须是整数");
+            }
+            if (reserveDays < 0 || reserveDays > 99999) {
+                throw new IllegalArgumentException("预留天数必须在 0 ~ 99999 之间");
+            }
+        }
+        // 项次(ooemuc005)是 NUMBER(10) 数值型，未传按 0；用 long 承接 10 位整数
+        long seq = 0L;
+        Object seqObj = getValueIgnoreCase(request, "seq");
+        if (!isBlank(seqObj)) {
+            try {
+                seq = Long.parseLong(String.valueOf(seqObj).trim());
+            } catch (Exception e) {
+                throw new IllegalArgumentException("项次必须是整数");
+            }
+            if (seq < 0 || seq > 9999999999L) {
+                throw new IllegalArgumentException("项次必须在 0 ~ 9999999999 之间");
+            }
+        }
+        Map<String, Object> p = new HashMap<>();
+        p.put("ent", ent);
+        p.put("site", site.trim());
+        p.put("costCenter", costCenter);
+        p.put("strategy", strategy);
+        p.put("leadDays", leadDays);
+        p.put("reserveDays", reserveDays);
+        p.put("seq", seq);
+        if (needOld) {
+            String oldCostCenter = getString(request, "oldCostCenter");
+            String oldStrategy = getString(request, "oldStrategy");
+            if (isBlank(oldCostCenter) || isBlank(oldStrategy)) {
+                throw new IllegalArgumentException("编辑时必须传 oldCostCenter 与 oldStrategy 定位原记录");
+            }
+            p.put("oldCostCenter", oldCostCenter.trim());
+            p.put("oldStrategy", oldStrategy.trim());
+        }
+        return p;
+    }
+
+    /** 成本中心前置日期设置：唯一键冲突友好提示 */
+    private String ooemucDuplicateMessage(Exception e) {
+        Throwable t = e;
+        while (t != null) {
+            String msg = String.valueOf(t.getMessage());
+            if (msg.contains("ORA-00001") || t instanceof org.springframework.dao.DuplicateKeyException) {
+                return "该成本中心与补货策略的组合已存在";
+            }
+            t = t.getCause();
+        }
+        return null;
+    }
+
+    /**
+     * 成本中心前置日期设置 - 新增
+     * 前端 POST /insertOoemuc，{ token, ent, site, costCenter, leadDays, strategy, reserveDays, seq }
+     */
+    @PostMapping("/insertOoemuc")
+    @Transactional("secondTransactionManager")
+    public JSONObject insertOoemuc(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            Map<String, Object> p = buildOoemucParams(request, false);
+            if (dsdataMapper.countOoemucByPk(p) > 0) {
+                result.set("success", false);
+                result.set("message", "该成本中心与补货策略的组合已存在");
+                return result;
+            }
+            result.set("success", dsdataMapper.insertOoemuc(p) == 1);
+        } catch (Exception e) {
+            String dup = ooemucDuplicateMessage(e);
+            result.set("success", false);
+            result.set("message", dup != null ? dup : e.getMessage());
+        }
+        return result;
+    }
+
+    /**
+     * 成本中心前置日期设置 - 编辑（成本中心/补货策略是主键，按旧键定位）
+     * 前端 POST /updateOoemuc，{ token, ent, site, oldCostCenter, oldStrategy, costCenter, leadDays, strategy, reserveDays, seq }
+     */
+    @PostMapping("/updateOoemuc")
+    @Transactional("secondTransactionManager")
+    public JSONObject updateOoemuc(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            Map<String, Object> p = buildOoemucParams(request, true);
+            p.put("newCostCenter", p.get("costCenter"));
+            p.put("newStrategy", p.get("strategy"));
+            if (p.get("costCenter").equals(p.get("oldCostCenter")) && p.get("strategy").equals(p.get("oldStrategy"))) {
+                result.set("success", dsdataMapper.updateOoemuc(p) == 1);
+                return result;
+            }
+            if (dsdataMapper.countOoemucByPk(p) > 0) {
+                result.set("success", false);
+                result.set("message", "该成本中心与补货策略的组合已存在");
+                return result;
+            }
+            int updated = dsdataMapper.updateOoemuc(p);
+            result.set("success", updated == 1);
+            if (updated == 0) result.set("message", "原记录不存在或已被其他账号修改");
+        } catch (Exception e) {
+            String dup = ooemucDuplicateMessage(e);
+            result.set("success", false);
+            result.set("message", dup != null ? dup : e.getMessage());
+        }
+        return result;
+    }
+
+    /**
+     * 成本中心前置日期设置 - 删除
+     * 前端 POST /deleteOoemuc，{ token, ent, site, costCenter, strategy }
+     */
+    @PostMapping("/deleteOoemuc")
+    @Transactional("secondTransactionManager")
+    public JSONObject deleteOoemuc(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            Map<String, Object> p = buildOoemucParams(request, false);
+            int deleted = dsdataMapper.deleteOoemucByPk(p);
+            result.set("success", true);
+            result.set("deleteCount", deleted);
+            if (deleted == 0) result.set("message", "记录不存在或已被其他账号删除");
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+        }
+        return result;
+    }
+
+    // ==================== 系统设置 > 计划排程逻辑（ooenuc_t） ====================
+
+    /**
+     * 计划排程逻辑 - 列表
+     * 前端 POST /queryOoenuc
+     * 请求：{ token, ent(默认60), site(默认NBYL), keyword(逻辑编号/逻辑名/节点排序/节点名称模糊) }
+     * 返回：{ success, list:[{ent,site,logicNo,logicName,nodeOrder,nodeName,productionCycle,remark}], total }
+     * 列表按逻辑编号 → 逻辑名 → 节点排序(数值)升序。
+     */
+    @PostMapping("/queryOoenuc")
+    public JSONObject queryOoenuc(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            Map<String, Object> p = new HashMap<>();
+            p.put("ent", defaultIfBlank(getString(request, "ent"), "60"));
+            p.put("site", defaultIfBlank(getString(request, "site"), "NBYL"));
+            p.put("keyword", getString(request, "keyword"));
+
+            List<Map<String, Object>> rows = dsdataMapper.queryOoenuc(p);
+            JSONArray list = new JSONArray();
+            if (rows != null) {
+                for (Map<String, Object> row : rows) {
+                    JSONObject item = new JSONObject();
+                    item.set("ent", nvl(getValueIgnoreCase(row, "ent")));
+                    item.set("site", nvl(getValueIgnoreCase(row, "site")));
+                    item.set("logicNo", nvl(getValueIgnoreCase(row, "logicNo")));
+                    item.set("logicName", nvl(getValueIgnoreCase(row, "logicName")));
+                    // 节点排序/生产周期是 number(5,0)，空值兜底 0
+                    Object nodeOrder = getValueIgnoreCase(row, "nodeOrder");
+                    item.set("nodeOrder", nodeOrder == null ? 0 : nodeOrder);
+                    item.set("nodeName", nvl(getValueIgnoreCase(row, "nodeName")));
+                    Object productionCycle = getValueIgnoreCase(row, "productionCycle");
+                    item.set("productionCycle", productionCycle == null ? 0 : productionCycle);
+                    item.set("remark", nvl(getValueIgnoreCase(row, "remark")));
+                    list.add(item);
+                }
+            }
+            result.set("success", true);
+            result.set("list", list);
+            result.set("total", list.size());
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    /** 计划排程逻辑：解析 number(5,0) 字段，空值按 0 处理，超范围直接拒绝（避免 ORA-01438） */
+    private int parseOoenucNumber(Map<String, Object> request, String key, String label) {
+        Object val = getValueIgnoreCase(request, key);
+        if (isBlank(val)) return 0;
+        int num;
+        try {
+            num = Integer.parseInt(String.valueOf(val).trim());
+        } catch (Exception e) {
+            throw new IllegalArgumentException(label + "必须是整数");
+        }
+        if (num < 0 || num > 99999) {
+            throw new IllegalArgumentException(label + "必须在 0 ~ 99999 之间");
+        }
+        return num;
+    }
+
+    /**
+     * 计划排程逻辑：校验 ent/site/三列业务主键/节点属性，needOld=编辑时带旧三列主键定位原记录。
+     * 长度上限按 2026-12-10 调整后的 T100 字段规格：001 逻辑编号 ≤10、002 逻辑名 ≤80、
+     * 003 节点排序 number(5,0)、004 节点名称 ≤80、005 生产周期 number(5,0)、006 备注 ≤80。
+     */
+    private Map<String, Object> buildOoenucParams(Map<String, Object> request, boolean needOld) {
+        String ent = defaultIfBlank(getString(request, "ent"), "60");
+        String site = defaultIfBlank(getString(request, "site"), "NBYL");
+        String logicNo = getString(request, "logicNo");
+        String logicName = getString(request, "logicName");
+        if (isBlank(logicNo) || isBlank(logicName)) {
+            throw new IllegalArgumentException("逻辑编号与逻辑名都不能为空");
+        }
+        logicNo = logicNo.trim();
+        logicName = logicName.trim();
+        if (logicNo.length() > 10 || logicName.length() > 80 || site.trim().length() > 10) {
+            throw new IllegalArgumentException("逻辑编号不能超过 10 个字符、逻辑名不能超过 80 个字符");
+        }
+        String nodeName = getString(request, "nodeName");
+        String remark = getString(request, "remark");
+        if (nodeName.length() > 80 || remark.length() > 80) {
+            throw new IllegalArgumentException("节点名称/备注不能超过 80 个字符");
+        }
+        Map<String, Object> p = new HashMap<>();
+        p.put("ent", ent);
+        p.put("site", site.trim());
+        p.put("logicNo", logicNo);
+        p.put("logicName", logicName);
+        p.put("nodeOrder", parseOoenucNumber(request, "nodeOrder", "节点排序"));
+        p.put("nodeName", nodeName);
+        p.put("productionCycle", parseOoenucNumber(request, "productionCycle", "生产周期"));
+        p.put("remark", remark);
+        if (needOld) {
+            String oldLogicNo = getString(request, "oldLogicNo");
+            String oldLogicName = getString(request, "oldLogicName");
+            Object oldNodeOrder = getValueIgnoreCase(request, "oldNodeOrder");
+            if (isBlank(oldLogicNo) || isBlank(oldLogicName) || isBlank(oldNodeOrder)) {
+                throw new IllegalArgumentException("编辑时必须传 oldLogicNo / oldLogicName / oldNodeOrder 定位原记录");
+            }
+            p.put("oldLogicNo", oldLogicNo.trim());
+            p.put("oldLogicName", oldLogicName.trim());
+            // 旧节点排序是数值列，按整数定位，避免字符串比较导致更新/删除找不到行
+            p.put("oldNodeOrder", parseOoenucNumber(request, "oldNodeOrder", "原节点排序"));
+        }
+        return p;
+    }
+
+    /** 计划排程逻辑：唯一键冲突友好提示（ORA-00001 或 Spring DuplicateKeyException） */
+    private String ooenucDuplicateMessage(Exception e) {
+        Throwable t = e;
+        while (t != null) {
+            String msg = String.valueOf(t.getMessage());
+            if (msg.contains("ORA-00001") || t instanceof org.springframework.dao.DuplicateKeyException) {
+                return "该账套+据点下，逻辑编号/逻辑名/节点排序的组合已存在";
+            }
+            t = t.getCause();
+        }
+        return null;
+    }
+
+    /**
+     * 计划排程逻辑 - 新增
+     * 前端 POST /insertOoenuc，{ token, ent, site, logicNo, logicName, nodeOrder, nodeName, productionCycle, remark }
+     */
+    @PostMapping("/insertOoenuc")
+    @Transactional("secondTransactionManager")
+    public JSONObject insertOoenuc(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            Map<String, Object> p = buildOoenucParams(request, false);
+            if (dsdataMapper.countOoenucByPk(p) > 0) {
+                result.set("success", false);
+                result.set("message", "该账套+据点下，逻辑编号/逻辑名/节点排序的组合已存在");
+                return result;
+            }
+            result.set("success", dsdataMapper.insertOoenuc(p) == 1);
+        } catch (Exception e) {
+            String dup = ooenucDuplicateMessage(e);
+            result.set("success", false);
+            result.set("message", dup != null ? dup : e.getMessage());
+        }
+        return result;
+    }
+
+    /**
+     * 计划排程逻辑 - 编辑（三列业务主键可改，按旧键定位）
+     * 前端 POST /updateOoenuc，{ token, ent, site, oldLogicNo, oldLogicName, oldNodeOrder, logicNo, ... }
+     */
+    @PostMapping("/updateOoenuc")
+    @Transactional("secondTransactionManager")
+    public JSONObject updateOoenuc(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            Map<String, Object> p = buildOoenucParams(request, true);
+            p.put("newLogicNo", p.get("logicNo"));
+            p.put("newLogicName", p.get("logicName"));
+            p.put("newNodeOrder", p.get("nodeOrder"));
+            // 主键未变时无需查重（自己不能和自己撞）
+            if (p.get("logicNo").equals(p.get("oldLogicNo"))
+                    && p.get("logicName").equals(p.get("oldLogicName"))
+                    && p.get("nodeOrder").equals(p.get("oldNodeOrder"))) {
+                result.set("success", dsdataMapper.updateOoenuc(p) == 1);
+                return result;
+            }
+            if (dsdataMapper.countOoenucByPk(p) > 0) {
+                result.set("success", false);
+                result.set("message", "该账套+据点下，逻辑编号/逻辑名/节点排序的组合已存在");
+                return result;
+            }
+            int updated = dsdataMapper.updateOoenuc(p);
+            result.set("success", updated == 1);
+            if (updated == 0) result.set("message", "原记录不存在或已被其他账号修改");
+        } catch (Exception e) {
+            String dup = ooenucDuplicateMessage(e);
+            result.set("success", false);
+            result.set("message", dup != null ? dup : e.getMessage());
+        }
+        return result;
+    }
+
+    /**
+     * 计划排程逻辑 - 删除
+     * 前端 POST /deleteOoenuc，{ token, ent, site, logicNo, logicName, nodeOrder }
+     */
+    @PostMapping("/deleteOoenuc")
+    @Transactional("secondTransactionManager")
+    public JSONObject deleteOoenuc(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            Map<String, Object> p = buildOoenucParams(request, false);
+            int deleted = dsdataMapper.deleteOoenucByPk(p);
             result.set("success", true);
             result.set("deleteCount", deleted);
             if (deleted == 0) result.set("message", "记录不存在或已被其他账号删除");
@@ -9178,6 +11071,81 @@ public class  IndexController {
         return result;
     }
 
+    /**
+     * 2026-12-03 主计划 Excel 导入自动适配工单：POST /matchPlanWorkOrdersByOrderItem
+     * 使用场景：Excel「工单号」和「订单序号」两列都留空时，不能走 /linkWorkOrdersForPlan（它必须有 sfaa023）。
+     * 口径：sfaa_t 按 sfaa022=订单号 + sfaa010=品号 查，返回每张工单的 sfaadocno(工单号)、
+     *       sfaa023(订单序号)、sfaa012(生产数量)。前端按 sfaa023 拆行；sfaa010 是品号不是数量，
+     *       需求/供给数量一律取 sfaa012，不可把品号当数量写入。
+     * 请求：{ ent, site, items:[{docNo,itemNo}] }；返回：{ success, list:[{docNo,itemNo,docSeq,workOrder,qty}] }
+     * 坑点：同订单+品号可能多张工单，SQL 不聚合、一张工单一行；空 sfaa023 直接跳过（主计划主键不能为空）。
+     */
+    @PostMapping("/matchPlanWorkOrdersByOrderItem")
+    public JSONObject matchPlanWorkOrdersByOrderItem(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            String ent = getString(request, "ent");
+            if (isBlank(ent)) ent = "60";
+            String site = getString(request, "site");
+            if (isBlank(site)) site = "NBYL";
+
+            Object itemsObj = request.get("items");
+            // 同订单+品号只查一次：Excel 可能有多行需要同样的适配，去重后再分批，避免重复往返
+            Map<String, Map<String, Object>> unique = new LinkedHashMap<>();
+            if (itemsObj instanceof List) {
+                for (Object o : (List<?>) itemsObj) {
+                    if (!(o instanceof Map)) continue;
+                    Map<String, Object> m = (Map<String, Object>) o;
+                    String docNo = getString(m, "docNo");
+                    String itemNo = getString(m, "itemNo");
+                    if (isBlank(docNo) || isBlank(itemNo)) continue;
+                    String k = docNo + "||" + itemNo;
+                    if (!unique.containsKey(k)) {
+                        Map<String, Object> item = new HashMap<>();
+                        item.put("docNo", docNo);
+                        item.put("itemNo", itemNo);
+                        unique.put(k, item);
+                    }
+                }
+            }
+
+            JSONArray rows = new JSONArray();
+            final int BATCH = 200;
+            List<Map<String, Object>> keys = new ArrayList<>(unique.values());
+            for (int from = 0; from < keys.size(); from += BATCH) {
+                int to = Math.min(from + BATCH, keys.size());
+                Map<String, Object> p = new HashMap<>();
+                p.put("ent", ent);
+                p.put("site", site);
+                p.put("keyCount", to - from);
+                for (int i = from; i < to; i++) {
+                    int j = i - from;
+                    p.put("k" + j + "doc", getString(keys.get(i), "docNo"));
+                    p.put("k" + j + "item", getString(keys.get(i), "itemNo"));
+                }
+                List<Map<String, Object>> matches = sfaaMapper.listWorkOrdersForPlanImportByOrderItem(p);
+                if (matches == null) continue;
+                for (Map<String, Object> a : matches) {
+                    JSONObject r = new JSONObject();
+                    r.set("docNo", trimToEmpty(a.get("DOCNO")));
+                    r.set("itemNo", trimToEmpty(a.get("ITEM")));
+                    r.set("docSeq", trimToEmpty(a.get("SEQ")));
+                    r.set("workOrder", trimToEmpty(a.get("WORKORDER")));
+                    String qty = trimToEmpty(a.get("QTY"));
+                    r.set("qty", qty.isEmpty() ? "0" : qty);
+                    rows.add(r);
+                }
+            }
+            result.set("success", true);
+            result.set("list", rows);
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            e.printStackTrace();
+        }
+        return result;
+    }
+
     /** 删除主计划排程档行：POST /deleteSfagucMain { ent, site, docNo, docSeq, itemNo }（2026-11-25 换表 sfamuc_t） */
     @PostMapping("/deleteSfagucMain")
     public JSONObject deleteSfagucMain(@RequestBody Map<String, Object> request) {
@@ -9325,6 +11293,318 @@ public class  IndexController {
             e.printStackTrace();
         }
         return result;
+    }
+
+    /**
+     * 销售预测模块左表（2026-12-06 新增）：查询预测数据表 xmdcuc_t。
+     *
+     * 与 /queryUnfinishedOrders 返回结构对齐（键名 xmdd*），前端复制版页面无需改列定义：
+     *   单号 xmdddocno  = 'YL' || xmdcuc003(YYYY/MM/DD)（派生，不依赖新增单号列）
+     *   序号 xmddseq    = xmdcucseq（项次）
+     *   品号 xmdd001    = xmdcuc001；预测数量 xmdd006/undqty = xmdcuc004
+     *   交期 xmdd011    = xmdcuc002（预计交货日，也是主键第 4 列，同项次不同交货日必须分别保留）；开单日 xmdadocdt = xmdcuc003
+     * 预测数据没有出货/工单概念：xmdd014、wgrkqty 固定 0；不做 /queryUnfinishedOrders
+     * 那种「按 300 条键批量查 sfaa_t 工单入库量」的两段式补值（预测本来就没有工单）。
+     */
+    @PostMapping("/queryForecastOrders")
+    public JSONObject queryForecastOrders(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        try {
+            String ent = getString(request, "xmddent");
+            if (isBlank(ent)) ent = "60";
+            String site = getString(request, "xmddsite");
+            if (isBlank(site)) site = "NBYL";
+
+            Map<String, Object> params = new HashMap<>();
+            params.put("xmddent", ent);
+            params.put("xmddsite", site);
+            // 单头条件空值不传，与 /queryUnfinishedOrders /queryBackupOrders 口径一致
+            String[] keys = {"xmdddocno", "xmddseq", "xmdd001", "xmdd011_start", "xmdd011_end",
+                    "xmdadocdt_start", "xmdadocdt_end", "imaal003", "ooag011", "imaf013", "prodDept",
+                    "limit"}; // 2026-12-07：左表查询上限可配（默认5000），修复导入313行只显示300行
+            for (String k : keys) {
+                if (!isBlank(getString(request, k))) params.put(k, getString(request, k));
+            }
+
+            // 展开行数列(xmdcuc005)未同步前 SQL 不引用，探测一次并缓存；同步后自动带回 expandedRows
+            detectXmdcucExpandedRows();
+            List<Map<String, Object>> rows = orderMapper.queryForecastOrders(params);
+            JSONArray list = new JSONArray();
+            if (rows != null) {
+                for (Map<String, Object> row : rows) {
+                    JSONObject item = new JSONObject();
+                    item.set("xmdddocno", nvl(getValueIgnoreCase(row, "xmdddocno")));
+                    item.set("xmdcucdocno", nvl(getValueIgnoreCase(row, "xmdcucdocno")));
+                    item.set("xmddseq", nvl(getValueIgnoreCase(row, "xmddseq")));
+                    item.set("xmdd001", nvl(getValueIgnoreCase(row, "xmdd001")));
+                    item.set("xmdd006", nvl(getValueIgnoreCase(row, "xmdd006")));
+                    item.set("xmdd014", nvl(getValueIgnoreCase(row, "xmdd014")));
+                    item.set("undqty", nvl(getValueIgnoreCase(row, "undqty")));
+                    item.set("xmdd011", nvl(getValueIgnoreCase(row, "xmdd011")));
+                    item.set("xmdadocdt", nvl(getValueIgnoreCase(row, "xmdadocdt")));
+                    item.set("imaal003", nvl(getValueIgnoreCase(row, "imaal003")));
+                    item.set("gzcbl004", nvl(getValueIgnoreCase(row, "gzcbl004")));
+                    item.set("proddept", nvl(getValueIgnoreCase(row, "proddept")));
+                    // 2026-12-06：xmdcuc005 已改存计算后展开行数，SQL 别名 expandedRows；
+                    // 主件品号不再从预测表读取（避免把 NUMBER 列当料号字符串），采购件成本中心只用计算请求里传入的 parentItem。
+                    item.set("expandedRows", nvl(getValueIgnoreCase(row, "expandedRows")));
+                    item.set("parentItem", "");
+                    // 预测单没有客户/业务员/工单入库量，填空值保持前端列结构不变
+                    item.set("customerName", "");
+                    item.set("ooag011", "");
+                    item.set("salesempno", "");
+                    item.set("wgrkqty", "0");
+                    item.set("wwrkqty", nvl(getValueIgnoreCase(row, "xmdd006")));
+                    // wpsl 留空：左表 row-class 以 wpsl<=0 判「新增行」灰底，
+                    // 预测单没有未排数量概念，传 0 会让所有行误标灰底；已计算行仍由 calculated-row 标色
+                    item.set("wpsl", "");
+                    item.set("source", "forecast");
+                    list.add(item);
+                }
+            }
+            result.set("success", true);
+            result.set("list", list);
+            result.set("total", list.size());
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            result.set("cause", e.getCause() != null ? e.getCause().getMessage() : "");
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    /**
+     * 2026-12-07 左表勾选删除：前端点「删除」只标记待删，点「保存」才调用本接口物理删除。
+     * 按主键 (ent, site, seq, 预计交货日, 单号) 删 xmdcuc_t 预测行；
+     * 同时删对应的 xmdduc_t 计算结果（按 015/016 或 docno/seq 定位），避免残留孤儿结果。
+     * 参数：ent + rows[i].site / rows[i].seq / rows[i].deliveryDate / rows[i].docno。
+     */
+    @PostMapping("/deleteForecastRows")
+    @Transactional("secondTransactionManager")
+    public JSONObject deleteForecastRows(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        String ent = getString(request, "ent");
+        if (isBlank(ent)) ent = "60";
+        Object rowsObj = request.get("rows");
+        if (!(rowsObj instanceof List) || ((List<?>) rowsObj).isEmpty()) {
+            result.set("success", false);
+            result.set("message", "没有要删除的行");
+            return result;
+        }
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) rowsObj;
+        int deletedForecast = 0;
+        int deletedCalc = 0;
+        for (int from = 0; from < rows.size(); from += 200) {
+            int to = Math.min(from + 200, rows.size());
+            Map<String, Object> p = new HashMap<>();
+            p.put("ent", ent);
+            p.put("rows", rows.subList(from, to));
+            deletedForecast += orderMapper.deleteForecastByKeys(p);
+            for (Map<String, Object> r : rows.subList(from, to)) {
+                Map<String, Object> d = new HashMap<>();
+                d.put("ent", ent);
+                d.put("site", strVal(r, "site"));
+                d.put("docno", strVal(r, "docno"));
+                d.put("seq", strVal(r, "seq"));
+                deletedCalc += orderMapper.deleteXmdducBySeq(d);
+            }
+        }
+        result.set("success", true);
+        result.set("deleted", deletedForecast);
+        result.set("deletedCalc", deletedCalc);
+        System.out.println("[deleteForecastRows] 删除预测行=" + deletedForecast + " 计算结果行=" + deletedCalc);
+        return result;
+    }
+
+    /**
+     * 销售预测 Excel 导入（2026-12-06）：前端解析 Excel 后提交 JSON rows，批量写入 xmdcuc_t。
+     *
+     * 请求体：{ ent, site, rows: [{ seq, itemNo, qty, deliveryDate, orderDate, site }] }
+     * 字段口径（用户确认）：
+     *   seq=xmdcucseq（项次）、itemNo=xmdcuc001、qty=xmdcuc004；
+     *   deliveryDate=xmdcuc002（预计交货日）、orderDate=xmdcuc003（开单日，可空，默认导入当天）；
+     *   2026-12-07 单号新口径：docno = 'YL' + 当前日期(yyyyMMdd) + 3 位流水，每次导入取当日最大流水 +1，
+     *   单号已加入主键（现主键含 ent/site/seq/预计交货日/单号），不同批次导入互不覆盖。
+     *   2026-12-06：xmdcuc005 已改存「计算后展开行数」(NUMBER(5,0))，导入不再写该列；
+     *   Excel 里的「主件品号」只作为请求级 parentItem 供采购件成本中心使用，不落库。
+     * 重复处理：按主键 (ent, site, seq, 预计交货日, 单号) 相同的旧行先删再插；
+     *           文件内部同主键只保留最后一行，前面的计入 skipped。
+     */
+    @PostMapping("/importForecastExcel")
+    @Transactional("secondTransactionManager")
+    public JSONObject importForecastExcel(@RequestBody Map<String, Object> request) {
+        JSONObject result = new JSONObject();
+        Object rowsObj = request.get("rows");
+        if (!(rowsObj instanceof List) || ((List<?>) rowsObj).isEmpty()) {
+            result.set("success", false);
+            result.set("message", "没有可导入的数据行");
+            return result;
+        }
+        String ent = getString(request, "ent");
+        if (isBlank(ent)) ent = "60";
+        // 2026-12-06 口径：Excel「营运据点」可空，空则固定 NBYL；行级 site 也按此兜底，不让空据点进 xmdcuc_t
+        String defaultSite = getString(request, "site");
+        if (isBlank(defaultSite)) defaultSite = "NBYL";
+
+        // 2026-12-07 单号：'YL' + 当前日期(yyyyMMdd) + 3 位流水；每次导入取当日最大流水 +1。
+        // 单号加进主键后，不同批次导入各自独立，不会互相覆盖；开单日期仍单独写入 xmdcuc003。
+        String docPrefix = "YL" + java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        Map<String, Object> maxParam = new HashMap<>();
+        maxParam.put("ent", ent);
+        maxParam.put("prefix", docPrefix);
+        maxParam.put("prefixLen", docPrefix.length());
+        String maxNo = orderMapper.queryMaxForecastDocNo(maxParam);
+        int serial = 0;
+        if (!isBlank(maxNo)) {
+            try { serial = Integer.parseInt(maxNo.trim()); } catch (NumberFormatException ignore) { serial = 0; }
+        }
+        String docno = docPrefix + String.format("%03d", serial + 1);
+        System.out.println("[xmdcuc_t] 本次导入单号=" + docno + "（当日最大流水=" + maxNo + "）");
+
+        // 业务键去重：按主键 (site, seq, 预计交货日, 单号) 只留最后一行，避免同一批 INSERT 撞主键
+        Map<String, Map<String, Object>> valid = new LinkedHashMap<>();
+        // 2026-12-07：保存结果逐行明细——clientId 由前端导入时生成，用于把成功/跳过结果精确匹配回暂存行
+        Map<String, String> clientIdByKey = new HashMap<>();
+        StringBuilder err = new StringBuilder();
+        // 2026-12-07 诊断：区分「格式错误跳过」和「主键重复跳过」，用户反馈导入272条只显示211条时需定位
+        StringBuilder dupDetail = new StringBuilder();
+        int dupCount = 0;
+        int rowNo = 0, skipped = 0;
+        // 2026-12-07：逐行记录不能保存的原因，前端保存后回填到左表备注列（只显示不落库）
+        JSONArray skippedDetails = new JSONArray();
+        for (Object o : (List<?>) rowsObj) {
+            rowNo++;
+            if (!(o instanceof Map)) {
+                skipped++;
+                addSkippedDetail(skippedDetails, "", "", "", "第" + rowNo + "行：数据格式错误，非数据行");
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> r = (Map<String, Object>) o;
+            Object clientIdObj = r.get("clientId");
+            String clientId = clientIdObj == null ? "" : String.valueOf(clientIdObj).trim();
+            String seq = getStringAny(r, "seq", "orderSeq");
+            String itemNo = getString(r, "itemNo");
+            // 2026-12-06：Excel 的「主件品号」不再写 xmdcuc005（该列已改存展开行数），
+            // 只在计算请求中透传给采购件成本中心口径；导入这里直接忽略，避免误写数字列 ORA-01722。
+            String qty = getString(r, "qty");
+            String deliveryDate = getStringAny(r, "deliveryDate", "xmdd011");
+            String orderDate = getStringAny(r, "orderDate", "xmdadocdt");
+            // 2026-12-06：开单日期可留空，按导入当天补全（前端已做同样兜底，这里防直接调接口/老版本前端）
+            if (isBlank(orderDate)) orderDate = java.time.LocalDate.now().toString();
+            String site = getString(r, "site");
+            if (isBlank(site)) site = defaultSite;
+            if (isBlank(seq) || !isNumeric(seq) || isBlank(itemNo) || isBlank(qty)
+                    || !isNumeric(qty) || new java.math.BigDecimal(qty).compareTo(java.math.BigDecimal.ZERO) <= 0
+                    || !isYyyyMmDd(deliveryDate) || !isYyyyMmDd(orderDate)) {
+                String reason = "第" + rowNo + "行：项次/品号/数量/日期不完整或格式错误";
+                err.append(reason).append("；");
+                skipped++;
+                addSkippedDetail(skippedDetails, clientId, seq, deliveryDate, reason);
+                continue;
+            }
+            // 2026-12-07：单号为本次导入统一生成的 YL+yyyyMMdd+3位流水（已加入主键），
+            // 按主键去重：同项次+同交货日+同单号保留最后一行；不同交货日/不同批次互不覆盖。
+            String key = site.trim() + "|" + seq.trim() + "|" + deliveryDate.trim() + "|" + docno;
+            if (valid.containsKey(key)) {
+                skipped++;
+                dupCount++;
+                if (dupCount <= 10) dupDetail.append("项次").append(seq).append("/交货日").append(deliveryDate).append("；");
+                // 2026-12-07：被覆盖的行也要把原因返回给前端，保存后标黄+备注，不再静默丢弃
+                addSkippedDetail(skippedDetails, clientId, seq, deliveryDate,
+                        "第" + rowNo + "行：同项次+交货日+单号重复，仅保留最后一行，本行未保存");
+                continue;
+            }
+            clientIdByKey.put(key, clientId);
+            Map<String, Object> one = new HashMap<>();
+            one.put("ent", ent);
+            one.put("site", site);
+            one.put("seq", seq.trim());
+            one.put("itemNo", itemNo.trim());
+            one.put("qty", qty.trim());
+            one.put("deliveryDate", deliveryDate);
+            one.put("orderDate", orderDate);
+            one.put("docno", docno);
+            valid.put(key, one);
+        }
+        if (valid.isEmpty()) {
+            result.set("success", false);
+            result.set("message", err.length() > 0 ? err.toString() : "没有有效数据行");
+            // 2026-12-07：即使全部行都不能保存，也要返回逐行原因，前端保留并标黄、备注显示原因
+            result.set("inserted", 0);
+            result.set("skipped", skipped);
+            result.set("duplicateSkipped", dupCount);
+            result.set("skippedDetails", skippedDetails);
+            result.set("savedClientIds", new JSONArray());
+            return result;
+        }
+        try {
+            // 2026-12-06：xmdcuc005 是计算回写的展开行数(NUMBER)，导入不再按主件品号探测/写入；
+            // 这里只写 001~004 + docno，列存在与否都不影响导入，避免字符串写数字列 ORA-01722。
+            List<Map<String, Object>> rows = new ArrayList<>(valid.values());
+            final int BATCH = 200;
+            int[] removed = {0};
+            for (int from = 0; from < rows.size(); from += BATCH) {
+                int to = Math.min(from + BATCH, rows.size());
+                Map<String, Object> p = new HashMap<>();
+                p.put("ent", ent);
+                p.put("rows", rows.subList(from, to));
+                removed[0] += orderMapper.deleteForecastByKeys(p);
+                orderMapper.batchInsertForecast(p);
+            }
+            result.set("success", true);
+            result.set("inserted", rows.size());
+            result.set("replaced", removed[0]);
+            result.set("skipped", skipped);
+            result.set("duplicateSkipped", dupCount); // 2026-12-07：拆分「主键重复」与「格式错误」跳过数
+            // 2026-12-07：逐行返回保存结果——成功 clientId 列表 + 跳过原因明细，
+            // 前端据此移除成功行、把不能保存的行标黄并在备注列显示原因（备注只显示不落库）。
+            result.set("skippedDetails", skippedDetails);
+            JSONArray savedClientIds = new JSONArray();
+            for (Map<String, Object> savedRow : rows) {
+                String savedKey = String.valueOf(savedRow.get("site")).trim() + "|"
+                        + String.valueOf(savedRow.get("seq")).trim() + "|"
+                        + String.valueOf(savedRow.get("deliveryDate")).trim() + "|" + docno;
+                String savedClientId = clientIdByKey.get(savedKey);
+                if (savedClientId != null && !savedClientId.isEmpty()) savedClientIds.add(savedClientId);
+            }
+            result.set("savedClientIds", savedClientIds);
+            if (dupCount > 0) {
+                System.out.println("[importForecastExcel] 主键重复跳过 " + dupCount + " 行：" + dupDetail
+                        + (dupCount > 10 ? "…" : ""));
+            }
+            if (err.length() > 0) result.set("message", err.toString());
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    /** 2026-12-07：构造单条跳过明细，clientId 用于前端匹配本次导入的暂存行并回填备注 */
+    private void addSkippedDetail(JSONArray arr, String clientId, String seq, String deliveryDate, String reason) {
+        JSONObject d = new JSONObject();
+        d.set("clientId", clientId == null ? "" : clientId);
+        d.set("seq", seq == null ? "" : seq);
+        d.set("deliveryDate", deliveryDate == null ? "" : deliveryDate);
+        d.set("reason", reason);
+        arr.add(d);
+    }
+
+    /** 校验 YYYY-MM-DD 文本（Excel 导入用；只做格式与基本日期合法性校验） */
+    private boolean isYyyyMmDd(String s) {
+        if (isBlank(s)) return false;
+        String v = s.trim();
+        if (!v.matches("\\d{4}-\\d{2}-\\d{2}")) return false;
+        try {
+            java.time.LocalDate.parse(v);
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
     }
 
     @PostMapping("/queryBackupOrders")
@@ -9933,6 +12213,67 @@ public class  IndexController {
             return new SimpleDateFormat("yyyy-MM-dd").format((java.util.Date) val);
         }
         return String.valueOf(val);
+    }
+
+    /**
+     * 临时诊断端点：Oracle 版本 & 行比较语法兼容性。
+     * GET /diag/oracleInfo  —— 用完即删，不进生产。
+     */
+    @GetMapping("/diag/oracleInfo")
+    public JSONObject diagOracleInfo() {
+        JSONObject result = new JSONObject();
+        try {
+            Map<String, Object> ver = dsdataMapper.diagOracleVersion();
+            Map<String, Object> inst = dsdataMapper.diagOracleInstanceVersion();
+            Map<String, Object> rowcmp = dsdataMapper.diagRowCompareSyntax();
+            result.set("banner", ver);
+            result.set("instanceVersion", inst);
+            result.set("rowCompareSyntax", rowcmp);
+            result.set("success", true);
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    /**
+     * 临时诊断端点：查 sfakuc_t 的触发器/约束/索引/统计，用于判断 APPEND 直路径插入是否会被 Oracle 忽略。
+     * GET /diag/sfakucMeta  —— 用完即删，不进生产。
+     */
+    @GetMapping("/diag/sfakucMeta")
+    public JSON diagSfakucMeta() {
+        JSONObject result = new JSONObject();
+        try {
+            org.springframework.jdbc.core.JdbcTemplate jt = new org.springframework.jdbc.core.JdbcTemplate(secondDataSource);
+            result.set("triggers", jt.queryForList(
+                    "SELECT owner, trigger_name, status, triggering_event FROM all_triggers WHERE table_name = 'SFAKUC_T' ORDER BY owner, trigger_name"));
+            result.set("constraints", jt.queryForList(
+                    "SELECT owner, constraint_name, constraint_type, status FROM all_constraints WHERE table_name = 'SFAKUC_T' ORDER BY constraint_type, owner, constraint_name"));
+            result.set("indexes", jt.queryForList(
+                    "SELECT owner, index_name, uniqueness FROM all_indexes WHERE table_name = 'SFAKUC_T' ORDER BY owner, index_name"));
+            result.set("tableStats", jt.queryForList(
+                    "SELECT owner, table_name, num_rows, partitioned, blocks, pct_free FROM all_tables WHERE table_name = 'SFAKUC_T' ORDER BY owner"));
+            result.set("pkColumns", jt.queryForList(
+                    "SELECT cc.owner, cc.constraint_name, cc.column_name, cc.position "
+                    + "FROM all_cons_columns cc JOIN all_constraints c ON cc.owner=c.owner AND cc.constraint_name=c.constraint_name "
+                    + "WHERE cc.table_name = 'SFAKUC_T' AND c.constraint_type = 'P' ORDER BY cc.position"));
+            result.set("fkReferencing", jt.queryForList(
+                    "SELECT owner, table_name, constraint_name FROM all_constraints "
+                    + "WHERE r_constraint_name = 'SFAKUC_PK' ORDER BY owner, table_name"));
+            result.set("dupByNewPk", jt.queryForList(
+                    "SELECT * FROM (SELECT sfakucent, sfakucsite, sfakuc001, sfakuc002, sfakuc004, sfakuc005, "
+                    + "sfakuc010, sfakuc0012, COUNT(*) AS cnt FROM sfakuc_t "
+                    + "GROUP BY sfakucent, sfakucsite, sfakuc001, sfakuc002, sfakuc004, sfakuc005, sfakuc010, sfakuc0012 "
+                    + "HAVING COUNT(*) > 1 ORDER BY cnt DESC) WHERE ROWNUM <= 20"));
+            result.set("success", true);
+        } catch (Exception e) {
+            result.set("success", false);
+            result.set("message", e.getMessage());
+            result.set("cause", e.getCause() != null ? e.getCause().getMessage() : "");
+        }
+        return result;
     }
 
 }

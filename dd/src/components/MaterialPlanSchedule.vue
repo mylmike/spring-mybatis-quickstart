@@ -96,6 +96,10 @@
             <el-button type="primary" size="small" icon="Search" :loading="leftQuerying" style="height: 20px; padding: 0 14px; font-size: 13px;" v-if="canPlanFunc(FUNC.QUERY)" @click="onQuery">查询</el-button>
             <el-button color="#f0d2a0" size="small" :loading="expanding" style="height: 20px; padding: 0 14px; font-size: 13px; color: #fff;" v-if="canPlanFunc(FUNC.EDIT)" @click="onExpandToRight">&gt;</el-button>
             <el-button type="warning" size="small" :loading="calc.running" style="height: 20px; padding: 0 14px; font-size: 13px;" v-if="canPlanFunc(FUNC.EDIT)" @click="openAutoCalculate">自动计算物料齐套性</el-button>
+            <!-- 2026-12-06 与主计划批处理同款：一键提交后台，关闭页面也能跑完，进度用轮询查看 -->
+            <el-button type="success" size="small" :loading="kitBatch.submitting" style="height: 20px; padding: 0 14px; font-size: 13px;" v-if="canPlanFunc(FUNC.EDIT)" @click="onSubmitKitBatch">齐套后台提交</el-button>
+            <!-- 2026-12-07 后台进度按钮统一带实时进度条 -->
+            <ProgressButton label="后台进度" :percent="kitBatch.dialog.percent" :status="kitBatch.dialog.status" @click="kitBatch.dialog.visible = true" />
             <el-button size="small" type="info" plain style="height: 20px; padding: 0 10px; font-size: 13px;" @click="rightVisible = !rightVisible">{{ rightVisible ? '隐藏右表' : '显示右表' }}</el-button>
           </span>
         </div>
@@ -151,7 +155,7 @@
     >
       <div v-if="!calc.running && !calc.done" class="calc-intro">
         <p>按全量车间排程工单（querySfahuc，不录任何条件）依次展开工单单身 sfba_t，自动加入右表并保存。</p>
-        <p>工单号为「库存」的行不展开：直接复制左表字段加入右表，需求日期/开工日期取左表需求日期，成套数固定 0、是否齐套固定 Y，可供应量按库存占用规则计算。</p>
+        <p>工单号为「库存」/「可供应库存」的行不展开：直接复制左表字段加入右表，需求日期/开工日期取左表需求日期，可供应量/成套数/齐套标志按库存占用规则计算。</p>
         <p>采购件按订单关联请购单；自制件（'2'）、委外件（'3'）用对应生产工单代请购单（请购序号 0，查不到写「无对应工单」）。</p>
         <p>同时计算库存可供应量、成套数，回写各工单齐套数（sfahuc017），并按规则回写两档「是否齐套」标志（sfakuc019 / sfahuc019）。</p>
         <p>物料计划档审核码（sfakucstus）取对应工单 sfahuc_t.sfahucstus 的值一并写入。</p>
@@ -208,15 +212,35 @@
         <el-button v-if="calc.done" type="primary" @click="calc.visible = false">完成</el-button>
       </template>
     </el-dialog>
+
+    <!-- 2026-12-06 物料齐套后台批处理进度（与主计划批处理进度窗口同款） -->
+    <el-dialog
+      v-model="kitBatch.dialog.visible"
+      title="物料齐套后台计算进度"
+      width="520px"
+      :close-on-click-modal="false"
+    >
+      <el-progress :percentage="kitBatch.dialog.percent" :status="kitBatch.dialog.progressStatus" :stroke-width="16" />
+      <p class="calc-stage">
+        任务 {{ kitBatch.dialog.taskId || '—' }} · {{ kitBatch.dialog.stage || '等待处理' }}
+        <span v-if="kitBatch.dialog.elapsedMs" class="calc-elapsed">已用 {{ formatKitBatchElapsed(kitBatch.dialog.elapsedMs) }}</span>
+      </p>
+      <p v-if="kitBatch.dialog.result" class="calc-summary">{{ kitBatch.dialog.result }}</p>
+      <template #footer>
+        <el-button @click="kitBatch.dialog.visible = false">关闭</el-button>
+        <el-button v-if="kitBatch.dialog.cancelable" :loading="kitBatch.cancelling" @click="onCancelKitBatch">终止任务</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { reactive, ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import ProgressButton from './ProgressButton.vue' // 2026-12-07 后台进度按钮统一带实时进度条
 import ShopSchedule from './ShopSchedule.vue'
 import MaterialSchedule from './MaterialSchedule.vue'
-import { WORK_ORDER_STATUS_MAP, queryWorkOrdersBatch, queryRequisitionByOrder, fetchSavedSchedule, querySfakucColumns, querySubWorkOrder, saveWorkOrderKits, calculateKitFlags, markKitFlagsY, clearMaterialPlan, queryCalcScope, deleteSfakucByWorkOrders, updateStockRowKits, updateSfahucCalcDate } from '../api/pendingOrders.js'
+import { WORK_ORDER_STATUS_MAP, queryWorkOrdersBatch, queryRequisitionByOrder, queryRequisitionByOrderBatch, fetchSavedSchedule, querySfakucColumns, querySubWorkOrder, querySubWorkOrderBatch, saveWorkOrderKits, calculateKitFlags, markKitFlagsY, clearMaterialPlan, queryCalcScope, deleteSfakucByWorkOrders, updateStockRowKits, updateSfahucCalcDate, submitMaterialKitBatch, queryMaterialKitBatchProgress, queryLatestMaterialKitBatch, cancelMaterialKitBatch } from '../api/pendingOrders.js'
 import { queryDept } from '../api/budget.js'
 import { canFunc, MODULE, FUNC } from '../permission.js'
 
@@ -229,7 +253,25 @@ const genDocNo = () => {
   return `${y}${m}${day}001`
 }
 
-/** 单头查询条件：与车间计划排程完全一致 */
+/**
+ * 本地日期转 YYYY-MM-DD：与 el-date-picker 的 value-format 保持一致。
+ * 坑点：不能用 toISOString()，它按 UTC 转换，东八区凌晨会偏移成前一天。
+ */
+const formatLocalDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+/**
+ * 2026-12-05 需求：物料计划排程单头「预计开工」默认 起=当天、止=当天+7天。
+ * 口径：页面初始化时按浏览器当天动态算一次（不写死日期），仅作为查询默认值，用户仍可手动改/清空；
+ * 起止用同一个基准日期计算，避免跨零点两次取 Date 导致范围错位。
+ */
+const defaultPlanStartRange = (() => {
+  const start = new Date()
+  const end = new Date(start)
+  end.setDate(end.getDate() + 7)   // 自然日加 7 天，setDate 会自动处理跨月/跨年
+  return { start: formatLocalDate(start), end: formatLocalDate(end) }
+})()
+
+/** 单头查询条件：与车间计划排程完全一致（仅预计开工默认范围按本页需求覆盖） */
 const form = reactive({
   orderNo: genDocNo(),
   costCenter: [],
@@ -243,8 +285,9 @@ const form = reactive({
   queryTarget: 'both',
   docDateStart: '',
   docDateEnd: '',
-  planStartStart: '',
-  planStartEnd: '',
+  // 预计开工范围：默认今天 ~ 今天+7天；查询时由 queryRight(cond) 同步给嵌入的车间排程表
+  planStartStart: defaultPlanStartRange.start,
+  planStartEnd: defaultPlanStartRange.end,
   planEndStart: '',
   planEndEnd: '',
   workOrderStatus: ['F', 'N']
@@ -315,25 +358,34 @@ const expanding = ref(false)
 
 /** ERP 日期形如 'YYYY-MM-DD HH:mm:ss'，截到日期 */
 const toDateStr = (v) => String(v ?? '').slice(0, 10)
+/**
+ * 2026-12-06 虚拟库存供应行口径：「库存」与「可供应库存」是同一类伪工单，
+ * sfaa_t 无主档、无 BOM 可展开，齐套计算/左表点选联动一律同口径处理。
+ * 集中成 Set 避免各处漏改（此前只判断「库存」，导致可供应库存行走真实工单分支查不到右表）。
+ */
+const STOCK_WORK_ORDERS = new Set(['库存', '可供应库存'])
+const isStockWorkOrder = (wo) => STOCK_WORK_ORDERS.has(String(wo ?? '').trim())
 
 /**
- * 左表工单号为「库存」的行不需要展开 BOM：直接把左表字段复制过来生成右表行。
+ * 左表工单号为「库存」/「可供应库存」的行不需要展开 BOM：直接把左表字段复制过来生成右表行。
  *   订单号/项次/审核码/品号/排程数量 原样带出；需求日期 = 左表需求日期(sfahuc022，缺省取开工日期)；
- *   开工日期 = 左表需求日期；成套数固定 0、是否齐套固定 Y（computeAvailability 特判）；
+ *   开工日期 = 左表需求日期；成套数/是否齐套由 computeAvailability 按库存行公式算（2026-11-23 起不再固定 0/Y）；
  *   请购单号填「库存」、序号 0；可供应量由 computeAvailability 按
  *   M = 库存总量 − 更早开工/更高优先级（含锁定行）占用 合计、再按排程数量封顶 统一计算。
  * 排程数量落在 orderqty 且 sfba016=0：未领量口径 = 排程数量，库存行据此占用/封顶库存供应。
+ * 坑点：sfaadocno 必须保留左表原始工单号（「库存」或「可供应库存」），否则点左表行按四键查右表时
+ *       后端 sfakuc010 与左表工单号对不上，右表空；pmdocno 仍统一用「库存」占位（无真实请购单）。
  */
 const buildStockRows = (selected = []) =>
   (Array.isArray(selected) ? selected : [])
-    .filter(r => String(r?.workOrderNo ?? '').trim() === '库存')
+    .filter(r => isStockWorkOrder(r?.workOrderNo))
     .map(r => {
       const qty = r.scheduleQty ?? ''
       const demand = toDateStr(r.sfahuc022 || r.estimatedStartDate)
       return {
         orderno: String(r.sourceOrderNo ?? '').trim(),
         orderseq: String(r.seq ?? '').trim(),
-        sfaadocno: '库存',
+        sfaadocno: String(r.workOrderNo ?? '').trim(),
         sfaa019: demand,                    // 开工日期 = 左表需求日期
         sfaa020: '',
         sfbaseq: '',
@@ -362,7 +414,7 @@ const buildStockRows = (selected = []) =>
  * 采购件 imaf013='1'：按 订单号+订单序号+品号 关联请购单 pmdb_t。
  * 自制件('2') / 委外件('3') 及其他：按同样条件查对应生产工单 sfaa_t 代请购单
  *   （工单号→请购单号、sfaa012→请购数量、sfaa050→已收货数量、请购序号=0；查不到写「无对应工单」）。
- * 工单号为「库存」的左表行不展开，由 buildStockRows 直接生成右表行一并返回。
+ * 工单号为「库存」/「可供应库存」的左表行不展开，由 buildStockRows 直接生成右表行一并返回。
  * 手动「>」与「自动计算物料齐套性」共用，保证两种入口结果一致。
  * onProgress(ratio, text) 可选；stats 可选：回写采购/自制委外件行数、无对应工单数。
  */
@@ -370,7 +422,7 @@ const buildExpandedRows = async (selected, onProgress = null, stats = null) => {
   const stockRows = buildStockRows(selected)
   const valid = selected.filter(r => {
     const wo = String(r?.workOrderNo ?? '').trim()
-    return wo && wo !== '库存'
+    return wo && !isStockWorkOrder(wo)
   })
   if (!valid.length) return stockRows
   const ent = form.enterpriseCode || '60'
@@ -382,6 +434,7 @@ const buildExpandedRows = async (selected, onProgress = null, stats = null) => {
   const headMap = new Map()
   const WO_BATCH = 150
   const WO_CONCURRENCY = 3
+  let failedBatches = 0
   const woList = valid.map(r => String(r.workOrderNo).trim())
   const batches = []
   for (let i = 0; i < woList.length; i += WO_BATCH) batches.push(woList.slice(i, i + WO_BATCH))
@@ -389,15 +442,20 @@ const buildExpandedRows = async (selected, onProgress = null, stats = null) => {
     await Promise.all(batches.slice(i, i + WO_CONCURRENCY).map(async (batch) => {
       try {
         const res = await queryWorkOrdersBatch({ ent, site, workOrders: batch })
+        if (res.data?.success === false) throw new Error(res.data?.message || '批量查询工单失败')
         const byWo = new Map()
         for (const h of (res.data?.head ?? [])) byWo.set(String(h.sfaadocno ?? '').trim(), h)
         for (const wo of batch) headMap.set(wo, byWo.get(wo) || null)
       } catch (err) {
+        failedBatches++
         for (const wo of batch) headMap.set(wo, null)
       }
     }))
     const done = Math.min((i + WO_CONCURRENCY) * WO_BATCH, woList.length)
     if (onProgress) await onProgress(0.5 * done / woList.length, `展开工单单身 ${done}/${woList.length}`)
+  }
+  if (failedBatches) {
+    ElMessage.warning(`展开工单单身有 ${failedBatches} 批请求失败，部分物料行可能缺失，请检查后端日志`)
   }
 
   // 2) 整理展开物料：按补货策略分采购件 / 自制委外件两路
@@ -435,50 +493,71 @@ const buildExpandedRows = async (selected, onProgress = null, stats = null) => {
   if (!pending.length) return stockRows
 
   // 3) 关联：采购件→请购单；自制/委外件→对应生产工单。
-  //    采购件按「订单号+订单序号」去重，一次查回该订单项次全部品号的请购单再按品号拆分：
-  //    原按每个 (订单号,序号,品号) 逐条请求，全量计算时有 900+ 次往返。
+  //    自制/委外件已批量（querySubWorkOrderBatch，ROW_NUMBER 一次算完）；
+  //    采购件仍按「订单号+订单序号」去重逐个查（A1 再批量优化）。
   const keyOf = (p) => `${p.orderNo}||${p.orderSeq}||${p.itemNo}`
   const reqMap = new Map()
   const subMap = new Map()
-  const tasks = []
-  const seenReqOrder = new Set(), seenSub = new Set()
+
+  // 3a) 自制/委外件：收集去重 (订单号,序号,品号) key，分批 300 批量查询
+  const subKeys = []
+  const seenSub = new Set()
   for (const p of pending) {
-    const ko = `${p.orderNo}||${p.orderSeq}`
+    if (p.isPurchase) continue
     const k = keyOf(p)
-    if (p.isPurchase) {
-      if (!seenReqOrder.has(ko)) { seenReqOrder.add(ko); tasks.push({ type: 'reqOrder', k: ko }) }
-    } else if (!seenSub.has(k)) {
-      seenSub.add(k); tasks.push({ type: 'sub', k })
+    if (!seenSub.has(k)) {
+      seenSub.add(k)
+      subKeys.push({ orderno: p.orderNo, orderseq: p.orderSeq, itemno: p.itemNo })
     }
   }
-  const CONCURRENCY = 10
-  for (let i = 0; i < tasks.length; i += CONCURRENCY) {
-    await Promise.all(tasks.slice(i, i + CONCURRENCY).map(async (t) => {
-      const parts = t.k.split('||')
-      const orderNo = parts[0], orderSeq = parts[1], itemNo = parts[2]
-      try {
-        if (t.type === 'reqOrder') {
-          const res = await queryRequisitionByOrder({ ent, site, orderno: orderNo, orderseq: orderSeq })
-          const arr = res.data?.data ?? res.data?.list ?? []
-          // 按 订单号+序号+品号 拆回 reqMap，组装逻辑不变
-          for (const q of (Array.isArray(arr) ? arr : [])) {
-            const item = String(q.itemno ?? '').trim()
-            if (!item) continue
-            const rk = `${orderNo}||${orderSeq}||${item}`
-            if (!reqMap.has(rk)) reqMap.set(rk, [])
-            reqMap.get(rk).push(q)
-          }
-        } else {
-          const res = await querySubWorkOrder({ ent, site, orderno: orderNo, orderseq: orderSeq, itemno: itemNo })
-          subMap.set(t.k, res.data?.data ?? null)
-        }
-      } catch (err) {
-        if (t.type === 'sub') subMap.set(t.k, null)
-        // reqOrder 失败时不建 key，组装时按「无请购单」处理
+  const SUB_BATCH = 300
+  for (let i = 0; i < subKeys.length; i += SUB_BATCH) {
+    const batch = subKeys.slice(i, i + SUB_BATCH)
+    try {
+      const res = await querySubWorkOrderBatch({ ent, site, keys: batch })
+      const arr = res.data?.data ?? []
+      for (const q of (Array.isArray(arr) ? arr : [])) {
+        const k = `${String(q.orderno ?? '').trim()}||${String(q.orderseq ?? '').trim()}||${String(q.itemno ?? '').trim()}`
+        if (!subMap.has(k)) subMap.set(k, q)
       }
-    }))
-    const done = Math.min(i + CONCURRENCY, tasks.length)
-    if (onProgress) await onProgress(0.5 + 0.5 * done / tasks.length, `关联请购单/对应工单 ${done}/${tasks.length}`)
+    } catch (err) {
+      // 失败批次不建 key，组装时按「无对应工单」处理（与原 catch 置 null 等价）
+    }
+    const done = Math.min(i + SUB_BATCH, subKeys.length)
+    if (onProgress) await onProgress(0.5 + 0.25 * done / Math.max(subKeys.length, 1), `关联对应工单 ${done}/${subKeys.length}`)
+  }
+
+  // 3b) 采购件：按「订单号+订单序号」去重，分批 100 批量查该订单项次下全部品号的请购单，再按品号拆分回 reqMap
+  //     （原实现逐个订单项次请求，全量时几百次往返；批量版 SQL 口径与单条版一致）
+  const reqKeys = []
+  const seenReqOrder = new Set()
+  for (const p of pending) {
+    if (!p.isPurchase) continue
+    const ko = `${p.orderNo}||${p.orderSeq}`
+    if (!seenReqOrder.has(ko)) { seenReqOrder.add(ko); reqKeys.push({ k: ko, orderno: p.orderNo, orderseq: p.orderSeq }) }
+  }
+  const normKo = (no, seq) => `${String(no ?? '').trim()}||${String(seq ?? '').trim()}`
+  const REQ_BATCH = 100
+  for (let i = 0; i < reqKeys.length; i += REQ_BATCH) {
+    const batch = reqKeys.slice(i, i + REQ_BATCH)
+    // 用去重时原始 key 回填，保证与 keyOf(p) 完全一致（不受 TRIM/空格差异影响）
+    const origByNorm = new Map(batch.map((b) => [normKo(b.orderno, b.orderseq), b.k]))
+    try {
+      const res = await queryRequisitionByOrderBatch({ ent, site, keys: batch.map((b) => ({ orderno: b.orderno, orderseq: b.orderseq })) })
+      const arr = res.data?.data ?? []
+      for (const q of (Array.isArray(arr) ? arr : [])) {
+        const item = String(q.itemno ?? '').trim()
+        if (!item) continue
+        const ko = origByNorm.get(normKo(q.orderno, q.orderseq)) ?? normKo(q.orderno, q.orderseq)
+        const rk = `${ko}||${item}`
+        if (!reqMap.has(rk)) reqMap.set(rk, [])
+        reqMap.get(rk).push(q)
+      }
+    } catch (err) {
+      // 失败批次不建 key，组装时按「无请购单」处理
+    }
+    const done = Math.min(i + REQ_BATCH, reqKeys.length)
+    if (onProgress) await onProgress(0.75 + 0.25 * done / Math.max(reqKeys.length, 1), `关联请购单 ${done}/${reqKeys.length}`)
   }
 
   // 4) 组装右表行
@@ -533,7 +612,14 @@ const buildExpandedRows = async (selected, onProgress = null, stats = null) => {
     }
   }
   if (stats) stats.noSubWorkOrderCount = noSub
-  return [...stockRows, ...rows]
+  // 排程数量为 0 的明细行不落库、不参与计算（sfakuc016 落库值即 planqty；空值视为未填保留）。
+  // 全量模式已先清空 sfakuc_t，历史 sfakuc016=0 旧行随之删除；此处保证本次计算后也不再写回 0 行。
+  const notZeroSchedule = (r) => {
+    const v = r?.planqty
+    const empty = (v === null || v === undefined || String(v).trim() === '')
+    return empty || Number(v) !== 0
+  }
+  return [...stockRows, ...rows].filter(notZeroSchedule)
 }
 
 /** 左表「>」：把勾选工单的展开结果追加到右表（不写库，点右表「保存」才落 sfakuc_t） */
@@ -899,19 +985,25 @@ const runAutoCalculate = async () => {
     ensureNotCancelled()
 
     // 2) 不录任何条件，全量查询车间排程工单（querySfahuc）
-    //    工单号为「库存」的行不参与展开，按左表字段直接生成右表行（buildStockRows）
+    //    工单号为「库存」/「可供应库存」的行不参与展开，按左表字段直接生成右表行（buildStockRows）
     enterCalcTask('query')
     await setCalcProgress(8, '正在全量查询车间排程工单 ...')
     const res = await fetchSavedSchedule({ enterpriseCode: ent, site })
     const all = res.data?.master ?? res.data?.data ?? []
     const woMap = new Map()
     const stockEntries = []
+    let zeroScheduleCount = 0
     for (const r of all) {
       const wo = String(r.sfahuc001 ?? '').trim()
       if (!wo) continue
-      if (wo === '库存') {
+      // 排程数量 sfahuc016 为 0 的行不参与计算（工单行与库存行都排除；空值视为未填、不排除）。
+      // 全量模式开始已清空整张 sfakuc_t，历史上 sfakuc016=0 的旧行随之删除；此处保证计算后也不再写回 0 行。
+      const schedRaw = r.sfahuc016
+      const schedEmpty = (schedRaw === null || schedRaw === undefined || String(schedRaw).trim() === '')
+      if (!schedEmpty && Number(schedRaw) === 0) { zeroScheduleCount++; continue }
+      if (isStockWorkOrder(wo)) {
         stockEntries.push({
-          workOrderNo: '库存',
+          workOrderNo: wo,
           sourceOrderNo: String(r.sfahuc004 ?? '').trim(),
           seq: String(r.sfahuc005 ?? '').trim(),
           itemNo: String(r.sfahuc002 ?? '').trim(),
@@ -946,7 +1038,7 @@ const runAutoCalculate = async () => {
     const closedWorkOrders = []
     for (const r of all) {
       const wo = String(r.sfahuc001 ?? '').trim()
-      if (!wo || wo === '库存') continue
+      if (!wo || isStockWorkOrder(wo)) continue
       const status = String(r.sfaastus ?? '').trim()
       const remain = Number(r['余量'] ?? 0) || 0
       if (status !== 'F' || remain <= 0) closedWorkOrders.push(wo)
@@ -967,7 +1059,7 @@ const runAutoCalculate = async () => {
 
     const selected = [...woMap.values(), ...stockEntries]
     if (!selected.length) throw new Error('没有可计算的工单 / 库存行')
-    finishCalcTask('query', `查询到 ${woMap.size} 张工单、${stockEntries.length} 行库存`)
+    finishCalcTask('query', `查询到 ${woMap.size} 张工单、${stockEntries.length} 行库存；排除排程数量 0 的 ${zeroScheduleCount} 行`)
     ensureNotCancelled()
 
     // 3) 依次展开：采购件关联请购单，自制/委外件用对应工单代请购单
@@ -1006,12 +1098,12 @@ const runAutoCalculate = async () => {
         setCalcTaskPercent('expand', 0.2)
       }) ?? 0
       ensureNotCancelled()
-      // 3b) 从右表删除「重算工单 + 库存」的旧行（为重新展开腾位，避免库存行重复），其余工单保留在内存中
-      const removed = matRef.value?.removeRowsByWorkOrders?.([...scope.needCalcSet, '库存']) ?? 0
-      // 3c) 只展开重算工单 + 库存行（库存行无工单 BOM，每次轻量重建）
+      // 3b) 从右表删除「重算工单 + 库存/可供应库存」的旧行（为重新展开腾位，避免库存行重复），其余工单保留在内存中
+      const removed = matRef.value?.removeRowsByWorkOrders?.([...scope.needCalcSet, ...STOCK_WORK_ORDERS]) ?? 0
+      // 3c) 只展开重算工单 + 库存行（两类伪工单均无 BOM，每次轻量重建）
       const recalcSelected = selected.filter(o => {
         const wo = String(o.workOrderNo ?? '').trim()
-        return wo === '库存' || shouldRecalc(wo)
+        return isStockWorkOrder(wo) || shouldRecalc(wo)
       })
       let expandDetail = `加载已有行 ${loaded}，删除重算工单旧行 ${removed}`
       if (recalcSelected.length) {
@@ -1081,9 +1173,9 @@ const runAutoCalculate = async () => {
     //    全量：表已清空（clearedCount），直接保存全部行、跳过逐行判重。
     //    增量：分两类 —— (a) 重算工单按工单号精确删旧行后快速 insert 新行；
     //                    (b) 不变工单（未重新展开）只回写齐套结果，且跳过落库值未变更的行（建议#2）。
-    //    坑点：selected 里的「库存」是虚拟行，不是真工单，不能拿去回写 sfahuc024。
+    //    坑点：selected 里的「库存」/「可供应库存」是虚拟行，不是真工单，不能拿去回写 sfahuc024。
     const actualWorkOrders = selected.map(o => String(o.workOrderNo ?? '').trim())
-      .filter(wo => wo && wo !== '库存' && shouldRecalc(wo))
+      .filter(wo => wo && !isStockWorkOrder(wo) && shouldRecalc(wo))
     enterCalcTask('save')
     await setCalcProgress(66, '正在写入物料计划档 ...')
     let deletedCount = 0
@@ -1094,7 +1186,7 @@ const runAutoCalculate = async () => {
         ensureNotCancelled()
         setCalcTaskPercent('save', info.done / Math.max(1, info.total))
         await setCalcProgress(66 + 20 * info.done / Math.max(1, info.total), `保存 ${info.done}/${info.total} 行`)
-      }, 200, true, null)
+      }, 500, true, null)
     } else {
       // 增量 (a)：重算工单 —— 按工单号精确删旧行（不误删同订单项次组的未变工单），再快速 insert 新行
       const recalcWoSet = new Set(actualWorkOrders)
@@ -1108,12 +1200,12 @@ const runAutoCalculate = async () => {
         ensureNotCancelled()
         setCalcTaskPercent('save', info.done / Math.max(1, info.total))
         await setCalcProgress(66 + 10 * info.done / Math.max(1, info.total), `保存重算工单 ${info.done}/${info.total} 行`)
-      }, 200, true, null, recalcWoSet, false) ?? {}
+      }, 500, true, null, recalcWoSet, false) ?? {}
       // 增量 (b)：不变工单（未重新展开）—— 只回写齐套结果，跳过落库值未变更的行（建议#2）
       const unchangedWoSet = new Set()
       for (const o of selected) {
         const wo = String(o.workOrderNo ?? '').trim()
-        if (wo && wo !== '库存' && !shouldRecalc(wo)) unchangedWoSet.add(wo)
+        if (wo && !isStockWorkOrder(wo) && !shouldRecalc(wo)) unchangedWoSet.add(wo)
       }
       let statB = {}
       if (unchangedWoSet.size) {
@@ -1121,7 +1213,7 @@ const runAutoCalculate = async () => {
           ensureNotCancelled()
           setCalcTaskPercent('save', info.done / Math.max(1, info.total))
           await setCalcProgress(76 + 10 * info.done / Math.max(1, info.total), `回写齐套结果 ${info.done}/${info.total} 行`)
-        }, 200, false, null, unchangedWoSet, true) ?? {}
+        }, 500, false, null, unchangedWoSet, true) ?? {}
       }
       stat = {
         saved: (statA.saved ?? 0) + (statB.saved ?? 0),
@@ -1143,7 +1235,8 @@ const runAutoCalculate = async () => {
     enterCalcTask('kits', `回写 ${kitsToSave.length} 张工单齐套数`)
     let kitUpdated = 0
     if (kitsToSave.length) {
-      const BATCH = 50
+      // 后端已按批合并成一条 CASE UPDATE，批越大越省往返；200 个工单 / 条仍在安全范围内
+      const BATCH = 200
       for (let i = 0; i < kitsToSave.length; i += BATCH) {
         ensureNotCancelled()
         const batch = kitsToSave.slice(i, i + BATCH)
@@ -1162,9 +1255,9 @@ const runAutoCalculate = async () => {
     //    按本次工单集合分批回写，避免整账套/据点一次大事务长时间锁表
     enterCalcTask('flags')
     await setCalcProgress(92, '正在计算是否齐套 ...')
-    // 标志回写范围与齐套数一致：重算工单 + 开工日期<阈值的早期工单；排除虚拟「库存」行。
+    // 标志回写范围与齐套数一致：重算工单 + 开工日期<阈值的早期工单；排除虚拟「库存」/「可供应库存」行。
     // 注意：早期工单 sfakuc_t 未重新保存，sfakuc019 只会更新其旧行（若存在），sfahuc019/020/021 按工单号更新 sfahuc_t 正常生效。
-    lastFlagScope = { ent, site, workOrders: selected.map(o => String(o.workOrderNo ?? '').trim()).filter(wo => wo && wo !== '库存' && shouldCalcKits(wo)) }
+    lastFlagScope = { ent, site, workOrders: selected.map(o => String(o.workOrderNo ?? '').trim()).filter(wo => wo && !isStockWorkOrder(wo) && shouldCalcKits(wo)) }
     const flagTotal = await runKitFlagBatches(ent, site, lastFlagScope.workOrders, async (done, totalWo) => {
       ensureNotCancelled()
       calcTaskDetail.flags = `回写 ${done}/${totalWo} 张工单`
@@ -1176,8 +1269,8 @@ const runAutoCalculate = async () => {
     const flagPurchase = flagTotal.purchase
     finishCalcTask('flags', `齐套标志 sfakuc ${flagKuc} / sfahuc ${flagHuc} 行；采购件齐套 ${flagPurchase} 行`)
 
-    // 8.5) 库存行（工单号='库存'）专项回写 sfahuc_t：
-    //      库存行没有真实工单号，上面按工单号的 sfahuc017/019/020/021 回写都排除了它，
+    // 8.5) 库存行（工单号='库存' / '可供应库存'）专项回写 sfahuc_t：
+    //      这两类行没有真实工单号，上面按工单号的 sfahuc017/019/020/021 回写都排除了它们，
     //      这里按 订单号+订单序号+品号 定位 sfahuc_t 的库存行，写
     //      sfahuc018=成套数、sfahuc019=齐套标志、sfahuc020=成套数、sfahuc021=齐套标志、sfahuc024=当前时间。
     //      数据源是右表计算后的库存行明细（getStockRowKits），sfakuc_t 的 sfakuc018 已随本轮保存落库。
@@ -1431,10 +1524,11 @@ const onShopRowClick = async (row) => {
   }
   startQueryProgress('right')
   try {
-    // 库存项（工单号='库存'）没有下阶 BOM、也不对应真实工单，按工单号查会把所有订单的库存行都带出来，
-    // 看不出「这一项」的展开结果。改为按该左表行的 订单号+序号+品号 四键精确定位右表对应库存行，
-    // 即「左表是库存项时，右表直接展示对应的库存项」。
-    if (no === '库存') {
+    // 库存项（工单号='库存' / '可供应库存'）没有下阶 BOM、也不对应真实工单，按工单号查会把所有订单的库存行都带出来，
+    // 看不出「这一项」的展开结果。改为按该左表行的 工单号+订单号+序号+品号 四键精确定位右表对应库存行，
+    // 即「左表是库存项时，右表直接展示对应的库存项」。两类伪工单必须走同一分支：
+    // 原来只判断「库存」，可供应库存行会落到 queryRight(workOrderNo) 分支，右表按 sfakuc010 查不到行。
+    if (isStockWorkOrder(no)) {
       const key = {
         workOrderNo: no,
         orderNo: String(row?.sourceOrderNo ?? '').trim(),
@@ -1575,8 +1669,134 @@ const onAutoCalcEvent = () => {
   openAutoCalculate()
 }
 
+// ===== 2026-12-06 物料齐套后台批处理：一键提交 + 进度轮询 + 协作式终止 =====
+// 与主计划 MainSchedule 的批处理同款交互；区别是后台按 ent+site 全量重算，
+// 不需要左表勾选行，计算结果全部落在 sfakuc_t / sfahuc_t，浏览器关掉也不影响。
+const kitBatch = reactive({
+  submitting: false, cancelling: false,
+  dialog: {
+    visible: false, taskId: '', progress: 0, status: '', stage: '', result: '',
+    elapsedMs: 0, cancelable: false, percent: 0, progressStatus: undefined
+  }
+})
+let kitBatchPollTimer = null
+const kitCurrentUser = () => localStorage.getItem('userAccount') || ''
+const kitCurrentName = () => {
+  try { return localStorage.getItem('USER_NAME') || JSON.parse(localStorage.getItem('deptInfo') || '{}').userName || kitCurrentUser() }
+  catch { return kitCurrentUser() }
+}
+const formatKitBatchElapsed = (ms) => {
+  const sec = Math.max(0, Math.floor((Number(ms) || 0) / 1000))
+  return sec < 60 ? `${sec} 秒` : `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`
+}
+const applyKitBatchData = (d) => {
+  const box = kitBatch.dialog
+  box.taskId = d.taskId || box.taskId
+  box.progress = Number(d.progress ?? 0)
+  box.status = d.status || ''
+  box.stage = d.stage || ''
+  box.result = d.result || ''
+  box.elapsedMs = Number(d.elapsedMs ?? 0)
+  box.cancelable = !!d.cancelable
+  if (box.status === 'cancelled' || box.status === 'failed') {
+    box.percent = 100; box.progressStatus = 'exception'
+  } else if (box.status === 'done') {
+    box.percent = 100; box.progressStatus = 'success'
+  } else {
+    box.percent = Math.max(0, Math.min(99, box.progress)); box.progressStatus = undefined
+  }
+}
+const stopKitBatchPoll = () => { if (kitBatchPollTimer) { clearInterval(kitBatchPollTimer); kitBatchPollTimer = null } }
+const startKitBatchPoll = () => {
+  if (kitBatchPollTimer) return
+  kitBatchPollTimer = setInterval(async () => {
+    try {
+      const res = await queryMaterialKitBatchProgress({ taskId: kitBatch.dialog.taskId, userid: kitCurrentUser() })
+      const d = res.data || {}
+      if (d.success) applyKitBatchData(d)
+      if (['done', 'cancelled', 'failed'].includes(d.status || kitBatch.dialog.status)) {
+        stopKitBatchPoll()
+        if (d.status === 'done') {
+          ElMessage.success('物料齐套后台计算已完成' + (d.result ? '：' + d.result : ''))
+          queryMaterial()   // 用左表三键重新载入右表，看到后台写入的最新结果
+        } else if (d.status === 'failed') {
+          ElMessage.error('物料齐套后台计算失败：' + (d.result || '请打开进度窗口查看原因'))
+        } else if (d.status === 'cancelled') {
+          ElMessage.warning('物料齐套后台计算已终止')
+        }
+      }
+    } catch (e) { /* 网络抖动不停止轮询 */ }
+  }, 2000)
+}
+const onSubmitKitBatch = async () => {
+  try {
+    await ElMessageBox.confirm(
+      '将把当前账套/据点的物料齐套性全量计算提交到后台执行（清空并重建 sfakuc_t，回写齐套数与齐套标志）。提交后无需停留在本页面，可随时打开「后台进度」查看或终止。是否提交？',
+      '物料齐套后台提交',
+      { confirmButtonText: '提交', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch (e) { return }
+  kitBatch.submitting = true
+  try {
+    const res = await submitMaterialKitBatch({
+      userid: kitCurrentUser(),
+      userName: kitCurrentName(),
+      ent: form.enterpriseCode || '60',
+      site: form.site || 'NBYL',
+      forceUnmatched: !!calc.forceUnmatched
+    })
+    if (res.data?.success !== true) {
+      ElMessage.error(res.data?.message || '后台提交失败')
+      return
+    }
+    applyKitBatchData({ taskId: res.data.taskId, progress: 0, status: 'queued', stage: '任务已提交，等待执行', result: '', cancelable: false })
+    kitBatch.dialog.visible = true
+    startKitBatchPoll()
+    ElMessage.success('后台任务已提交，任务号 ' + res.data.taskId)
+  } catch (e) {
+    ElMessage.error('后台提交失败：' + (e.response?.data?.message || e.message))
+  } finally {
+    kitBatch.submitting = false
+  }
+}
+const onCancelKitBatch = async () => {
+  if (!kitBatch.dialog.taskId) return
+  try {
+    await ElMessageBox.confirm('确认终止该后台任务？已完成的阶段不会回滚，剩余阶段将不再执行。', '终止后台任务', { type: 'warning' })
+  } catch (e) { return }
+  kitBatch.cancelling = true
+  try {
+    const res = await cancelMaterialKitBatch({ taskId: kitBatch.dialog.taskId })
+    if (res.data?.success) {
+      ElMessage.success(res.data.message || '已发送终止指令')
+      const p = await queryMaterialKitBatchProgress({ taskId: kitBatch.dialog.taskId, userid: kitCurrentUser() })
+      if (p.data?.success) applyKitBatchData(p.data)
+    } else {
+      ElMessage.warning(res.data?.message || '终止失败')
+    }
+  } catch (e) {
+    ElMessage.warning('终止请求失败：' + (e.response?.data?.message || e.message))
+  } finally {
+    kitBatch.cancelling = false
+  }
+}
+/** 页面重开时按账号恢复正在运行的后台任务，继续轮询 */
+const resumeLatestKitBatchTask = async () => {
+  try {
+    const res = await queryLatestMaterialKitBatch({ userid: kitCurrentUser(), ent: form.enterpriseCode || '60' })
+    const d = res.data || {}
+    if (!d.success || !d.taskId) return
+    applyKitBatchData(d)
+    if (d.status === 'running' || d.status === 'queued') {
+      kitBatch.dialog.visible = true
+      startKitBatchPoll()
+    }
+  } catch (e) { /* 恢复失败不影响页面正常使用 */ }
+}
+
 onMounted(() => {
   fetchAllDepts()
+  resumeLatestKitBatchTask()
   nextTick(setupHScroll)
   // 从「车间计划排程」菜单点「自动计算物料齐套性」跳转过来时，自动弹出计算确认窗
   try {
@@ -1590,6 +1810,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('mps-auto-calc', onAutoCalcEvent)
+  stopKitBatchPoll()
   stopDrag()
   for (const fn of hscrollCleanups) fn()
   hscrollCleanups.length = 0

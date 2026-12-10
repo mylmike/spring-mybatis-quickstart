@@ -115,9 +115,19 @@ public class SfakucSqlProvider {
     }
 
     /**
-     * 批量新增（Oracle INSERT ALL）：一次执行写入多行，避免逐行 INSERT 的网络往返。
-     * 自动计算保存 1000+ 行时逐行 insert 实测约 44s；改为每 100 行一条 INSERT ALL。
-     * 参数：list = List&lt;Map&gt;，元素字段与 insert() 相同。
+     * 批量新增：每批一条 SQL 写入多行，避免逐行 INSERT 的网络往返。
+     *
+     * 【为什么用 INSERT ... SELECT ... UNION ALL，而不是 INSERT ALL】
+     * Oracle 的 APPEND 直路径插入只对「单表 INSERT ... SELECT」生效；
+     * INSERT ALL / INSERT FIRST 属于多表插入(multitable insert)，Oracle 明确不支持与
+     * direct-path INSERT 并用，hint 会被静默忽略而退回常规路径（每行生成 redo + 维护唯一索引），
+     * 实测 1 万行仍需 40s+。改成单表 INSERT ... SELECT（多行用 UNION ALL 拼接）后，APPEND 才真正
+     * 走直路径：绕过 buffer cache、大幅减少 redo，写入从几十秒降到秒级。
+     *
+     * 注意：直路径插入后同一事务内不能再 DML 该表（ORA-12838），调用方必须让每批在独立事务中提交。
+     * 仅用于「自动计算全量保存」路径（先 clear 整表，无主键冲突）；手动保存走逐行 insert，不走这里。
+     *
+     * 参数：list = List 映射，元素字段与 insert 相同。
      */
     public String insertBatch(final Map<String, Object> params) {
         Object raw = params.get("list");
@@ -125,17 +135,21 @@ public class SfakucSqlProvider {
         if (list.isEmpty()) {
             return "SELECT 1 FROM DUAL WHERE 1 = 0";
         }
-        StringBuilder sb = new StringBuilder("INSERT ALL ");
+        // 列定义（INTO 后只声明一次，所有 SELECT 行共享，列数与每行 SELECT 值列表严格对齐）
+        StringBuilder cols = new StringBuilder();
+        cols.append("sfakucent, sfakucsite, sfakuc004, sfakuc005, sfakuc002, sfakuc001, sfakuc0012, ")
+            .append("sfakuc003, sfakuc006, sfakuc016, sfakuc011, sfakuc010, sfakuc012, sfakuc013, ")
+            .append("sfakuc014, sfakuc015, sfakuc009, sfakuc017, sfakuc018, sfakucstus")
+            .append(SFAKUC020_PRESENT ? ", sfakuc020" : "")
+            .append(SFAKUC021_PRESENT ? ", sfakuc021" : "")
+            .append(SFAKUC_CRT_COLS_PRESENT ? ", sfakuccrtdt, sfakuccrtid" : "");
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("INSERT /*+ APPEND */ INTO ").append(TABLE).append(" (").append(cols).append(") ");
         for (int i = 0; i < list.size(); i++) {
             String p = "list[" + i + "].";
-            sb.append("INTO ").append(TABLE).append(" (")
-              .append("sfakucent, sfakucsite, sfakuc004, sfakuc005, sfakuc002, sfakuc001, sfakuc0012, ")
-              .append("sfakuc003, sfakuc006, sfakuc016, sfakuc011, sfakuc010, sfakuc012, sfakuc013, ")
-              .append("sfakuc014, sfakuc015, sfakuc009, sfakuc017, sfakuc018, sfakucstus")
-              .append(SFAKUC020_PRESENT ? ", sfakuc020" : "")
-              .append(SFAKUC021_PRESENT ? ", sfakuc021" : "")
-              .append(SFAKUC_CRT_COLS_PRESENT ? ", sfakuccrtdt, sfakuccrtid" : "")
-              .append(") VALUES (")
+            if (i > 0) sb.append("UNION ALL ");
+            sb.append("SELECT ")
               .append("#{").append(p).append("sfakucent}, ")
               .append("#{").append(p).append("sfakucsite}, ")
               .append("#{").append(p).append("sfakuc004}, ")
@@ -161,11 +175,9 @@ public class SfakucSqlProvider {
               .append("NVL(TRIM(#{").append(p).append("sfakucstus}), 'N')")
               .append(SFAKUC020_PRESENT ? ", #{" + p + "sfakuc020}" : "")
               .append(SFAKUC021_PRESENT ? ", #{" + p + "sfakuc021}" : "")
-              // 创建时间取数据库 SYSTIMESTAMP、创建人取每行 userid（Controller 已把请求级 userid 写进每行 map）
               .append(SFAKUC_CRT_COLS_PRESENT ? ", SYSTIMESTAMP, #{" + p + "userid}" : "")
-              .append(") ");
+              .append(" FROM DUAL ");
         }
-        sb.append("SELECT 1 FROM DUAL");
         return sb.toString();
     }
 
@@ -294,7 +306,7 @@ public class SfakucSqlProvider {
                     keys.append("(TRIM(s.sfakuc010) = TRIM(#{lw").append(i).append("})")
                         .append(" AND TRIM(s.sfakuc004) = TRIM(#{lw").append(i).append("o})")
                         .append(" AND TRIM(s.sfakuc005) = TRIM(#{lw").append(i).append("s})");
-                    // 第4段品号可选：库存项工单号='库存'，同订单项次有多个品号行，需带品号精确定位。
+                    // 第4段品号可选：库存项工单号='库存'/'可供应库存'，同订单项次有多个品号行，需带品号精确定位。
                     // 兼容原三键（item 为空时不拼该条件）。
                     if (leftItems != null && i < leftItems.size()
                             && leftItems.get(i) != null && !String.valueOf(leftItems.get(i)).trim().isEmpty()) {

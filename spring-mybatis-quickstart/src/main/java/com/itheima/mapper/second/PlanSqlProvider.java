@@ -263,4 +263,37 @@ public class PlanSqlProvider {
         sb.append("GROUP BY p.itemno, p.orderno");
         return sb.toString();
     }
+
+    /**
+     * 2026-12-03 主计划无原配工单时的「可供应库存」：M1(SUM inag008) - M2(sfakuc_t 早开工已排量)。
+     * M1 口径沿用 queryMrpStockByItems：inag008>0、inaa009='Y'(纳入MRP)、inaastus='Y'(仓库有效)。
+     * M2 口径按用户给定公式：sfakuc_t 同品号且 sfakuc012(开工日期) < 右表预计开工日期，SUM(sfakuc016)。
+     * 返回 GREATEST(M1-M2, 0)，负数按 0 处理，避免生成负排程数量。
+     * 参数：ent/site + pairs:[{itemno,planStart}]，占位符 item0/date0...；单批 ≤500 对。
+     */
+    public String queryAvailableStockByItems(final Map<String, Object> params) {
+        List<?> pairs = (List<?>) params.get("pairs");
+        if (pairs == null || pairs.isEmpty()) {
+            return "SELECT NULL AS itemno, NULL AS planStart, 0 AS availqty FROM dual WHERE 1 = 0";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("SELECT p.itemno AS itemno, p.planStart AS planStart, ");
+        sb.append("GREATEST(NVL(SUM(CASE WHEN a.inaa001 IS NOT NULL AND i.inag008 > 0 THEN i.inag008 ELSE 0 END), 0) ");
+        sb.append("- NVL((SELECT SUM(TO_NUMBER(NVL(k.sfakuc016, '0'))) FROM sfakuc_t k ");
+        sb.append("WHERE k.sfakucent = TO_NUMBER(#{ent}) AND k.sfakucsite = #{site} ");
+        sb.append("AND k.sfakuc002 = p.itemno AND k.sfakuc012 < TO_DATE(p.planStart, 'YYYY-MM-DD')), 0), 0) AS availqty ");
+        sb.append("FROM (");
+        for (int i = 0; i < pairs.size(); i++) {
+            if (i > 0) sb.append(" UNION ALL ");
+            sb.append("SELECT #{item").append(i).append("} AS itemno, #{date")
+              .append(i).append("} AS planStart FROM dual");
+        }
+        sb.append(") p ");
+        sb.append("LEFT JOIN inag_t i ON i.inagent = TO_NUMBER(#{ent}) AND i.inagsite = #{site} ");
+        sb.append("AND i.inag001 = p.itemno AND i.inag008 > 0 ");
+        sb.append("LEFT JOIN inaa_t a ON a.inaaent = i.inagent AND a.inaasite = i.inagsite ");
+        sb.append("AND a.inaa001 = i.inag004 AND a.inaa009 = 'Y' AND a.inaastus = 'Y' ");
+        sb.append("GROUP BY p.itemno, p.planStart");
+        return sb.toString();
+    }
 }
